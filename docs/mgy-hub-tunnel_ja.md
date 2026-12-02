@@ -115,18 +115,20 @@ mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery -name CloudHub
 
 ### ステップ 3：開発機から逆方向 WSS トンネルで接続する
 
-Antigravity を稼働させている各 macOS / Linux / Windows マシンで実行します。
+まず Hub 側で短時間・ワンタイムの登録トークンを発行します（クラスタ共通シークレットを各開発機へ配布せずに済みます）：
+```bash
+mgy hub enroll -name Mac-Work
+```
+
+次に Antigravity を稼働させている各 macOS / Linux / Windows マシンで接続します（公開 `https://` の Hub URL を指定した場合は `-tunnel` を省略しても自動で逆方向トンネルを使用します）：
 
 ```bash
-export MGY_HUB_SECRET="<Hub と同じクラスタシークレット>"
-
-# 明示的な逆方向トンネルモード（推奨）
-mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+mgy node -hub https://hub.example.com -enroll <ワンタイムトークン> -name Mac-Work -no-discovery
 ```
 
 - macOS 自動起動テンプレート：[`deploy/launchd/com.multigravity.mgy-node.plist`](../deploy/launchd/com.multigravity.mgy-node.plist)
 - 自己署名証明書によるローカル検証のみ `-insecure`（または `MGY_HUB_INSECURE=1`）を使用可能です。**本番環境では絶対に `-insecure` を使用しないでください。**
-- 初回登録後、ノード専用の `node_token` が `~/.multigravity/hub_node.json` に保存され、以降の再接続では自動的にそのトークンで認証されます。
+- 初回登録後、Hub が生成したノード固有のランダム `node_token`（`mgy_ntok_...`）が `~/.multigravity/hub_node.json` に保存され、以降の再接続は自動的にそのトークンで認証されます。
 
 ### ステップ 4：スマートフォンとペアリングして確認する
 
@@ -139,7 +141,7 @@ mgy pair         # モバイルアプリ用のワンタイム QR コードを表
 
 ## 4. ノード安全ポリシーとルーティング制御
 
-Hub のデータディレクトリ内の `hub_nodes.json` を編集することで、ノードごとの安全ポリシーを設定できます（サンプル：[`deploy/hub_nodes.example.json`](../deploy/hub_nodes.example.json)）。管理者が設定した `transport`・`read_only`・`deny_paths` はノードが再接続しても上書きされず保持されます。
+登録トークン発行時に直接ポリシーを付与（`mgy hub enroll -name Prod-Readonly -readonly -deny "/Users/alice/.ssh,/etc"`）するか、Hub のデータディレクトリ内の `hub_nodes.json` を編集します（サンプル：[`deploy/hub_nodes.example.json`](../deploy/hub_nodes.example.json)）。既存ノードを編集する際は `base_url`・`transport`・`token` を保持してください。
 
 ```json
 {
@@ -147,6 +149,8 @@ Hub のデータディレクトリ内の `hub_nodes.json` を編集すること�
     {
       "id": "prod-server",
       "name": "Prod-Readonly",
+      "base_url": "http://prod-server.tunnel.mgy.local",
+      "transport": "tunnel",
       "read_only": true,
       "deny_paths": ["/Users/alice/.ssh", "/etc"],
       "enabled": true
@@ -158,16 +162,17 @@ Hub のデータディレクトリ内の `hub_nodes.json` を編集すること�
 - **読み取り／書き込みの既定ノード分離**：
   - `-readonly-default <node>`（環境変数 `MGY_HUB_READONLY_DEFAULT`）：コンテキスト未指定の読み取り系 API の既定転送先ノード
   - `-write-default <node>`（環境変数 `MGY_HUB_WRITE_DEFAULT`）：コンテキスト未指定の書き込み／新規作成系 API の既定転送先ノード（`read_only` ノードは選択されません）
-- **ノード乗っ取り防止（`409` / `403`）**：既存 `node_id` での再登録・再接続には登録時の `node_token` が必須です。クラスタ `secret` だけでは既存ノードを上書きできません。マシン再構築等で `hub_node.json` を初期化した場合は、先に Hub 側で `mgy hub remove <node_id>` を実行してから再登録してください。
+- **ノード独立トークンと権限分離**：各ノードには `MGY_HUB_SECRET` から独立したランダム `node_token`（`mgy_ntok_...`）が発行され、旧式の派生トークンは再接続時に自動ローテーションされます。ノードトークンは Hub 上で `/api/v1/hub/internal/event` のみに制限され、モバイルクライアント資格情報としては一切使用できません。公開リバースプロキシ経由の 6 桁確認コード登録は既定で拒否されます。
 
 ---
 
 ## 5. セキュリティ強化まとめ
 
-- **`HandleTunnel`（`/api/v1/hub/tunnel`）**：IP 単位レート制限（`30/min`）、認証失敗の指数バックオフロックアウト（`429` + `Retry-After`）、ブラウザ `Origin` / `Sec-Fetch-*` 拒否（`403`）、WebSocket フレーム上限 `4 MiB`、`node_token` による乗っ取り防止（`409`）、無効化ノードの接続遮断（`403`）。
-- **`handleNodeRegister`（`/api/v1/hub/register`）**：LAN ノード向けの `registerRL` 制限と LAN 境界チェックを維持しつつ、`transport == "tunnel"` の公開リバースプロキシ経由登録は厳格な `AuthorizeJoin` 認証通過後のみ許可。
+- **`HandleTunnel`（`/api/v1/hub/tunnel`）**：IP 単位レート制限（`30/min`）、認証失敗の指数バックオフロックアウト（`429` + `Retry-After`）、ブラウザ `Origin` / `Sec-Fetch-*` 拒否（`403`）、WebSocket フレーム上限 `4 MiB`、独立ランダム `node_token` による乗っ取り防止（`409`）、無効化ノード遮断（`403`）、公開リバースプロキシでの 6 桁コード拒否。
+- **`handleNodeRegister`（`/api/v1/hub/register`）**：LAN ノード向けの `registerRL` 制限と LAN 境界チェックを維持しつつ、`transport == "tunnel"` の公開リバースプロキシ経由登録はワンタイム登録トークンまたは厳格認証通過後のみ許可。
+- **`deny_paths` の二重適用**：Hub 側（リクエスト検証＋検索結果フィルタ）と対象ノード側（ファイル探索・コード検索・`@` メンション・ディレクトリ参照・ファイル読み込み＋シンボリックリンク解決）の両方で禁止サブディレクトリを遮断。
 - **E2EE 強制（`MGY_FORCE_E2EE=1`）**：モバイルクライアント通信をすべて E2EE で保護しつつ、内部の `/api/v1/hub/{register,tunnel,internal/event}` 経路は正常稼働を維持。
-- **本番運用チェックリスト**：Hub は `127.0.0.1:58900` にバインドして TLS リバースプロキシ配下へ配置、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` を有効化、32 バイト以上のランダム鍵（`chmod 600`）を使用、インターネット越しに 6 桁確認コードのみに依存しないこと、重要ホストには `read_only` / `deny_paths` を適用。
+- **本番運用チェックリスト**：Hub は `127.0.0.1:58900` にバインドして TLS リバースプロキシ配下へ配置、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` を有効化、`hub.env` はリポジトリ／Docker ビルドコンテキスト外へ配置（`chmod 600`）、ワークステーション追加は `mgy hub enroll` を利用、重要ホストには `read_only` / `deny_paths` を適用。
 
 ---
 

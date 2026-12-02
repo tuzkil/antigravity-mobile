@@ -473,17 +473,41 @@ func TestTier1_F2_TunnelRegisterBypassProxiedWithSecretAndJoinCode(t *testing.T)
 		t.Fatalf("expected server-issued token ignoring weak caller token, got %q", respA.NodeToken)
 	}
 
+	// Proxied 6-char join_code must be rejected on public reverse proxies.
+	cBadJC := hubStack.NewClient()
+	cBadJC.ForwardedHeaders["X-Forwarded-For"] = "198.51.100.12"
+	code, body, err = cBadJC.DoJSON(http.MethodPost, "/api/v1/hub/register", hub.RegisterNodeRequest{
+		NodeID:    "TunBadJC",
+		Name:      "TunBadJC",
+		Transport: "tunnel",
+		JoinCode:  hubStack.Hub.JoinCode(),
+	}, nil)
+	if err != nil || code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for proxied 6-char join_code, got code=%d err=%v body=%s", code, err, string(body))
+	}
+
+	// Proxied one-time enroll_token succeeds once and rejects replay.
+	ticket := hubStack.Hub.IssueEnrollToken(hub.EnrollOptions{NodeName: "TunCodeB"})
 	c2 := hubStack.NewClient()
 	c2.ForwardedHeaders["X-Forwarded-For"] = "198.51.100.11"
 	var respB hub.RegisterNodeResponse
 	code, body, err = c2.DoJSON(http.MethodPost, "/api/v1/hub/register", hub.RegisterNodeRequest{
-		NodeID:    "TunCodeB",
-		Name:      "TunCodeB",
-		Transport: "tunnel",
-		JoinCode:  hubStack.Hub.JoinCode(),
+		NodeID:      "TunCodeB",
+		Name:        "TunCodeB",
+		Transport:   "tunnel",
+		EnrollToken: ticket.Token,
 	}, &respB)
-	if err != nil || code != http.StatusOK || respB.NodeToken == "" {
-		t.Fatalf("proxied tunnel register with join_code failed: code=%d err=%v body=%s", code, err, string(body))
+	if err != nil || code != http.StatusOK || !hub.IsRandomNodeToken(respB.NodeToken) {
+		t.Fatalf("proxied tunnel register with enroll_token failed: code=%d err=%v body=%s", code, err, string(body))
+	}
+	code, body, err = c2.DoJSON(http.MethodPost, "/api/v1/hub/register", hub.RegisterNodeRequest{
+		NodeID:      "TunCodeBReplay",
+		Name:        "TunCodeBReplay",
+		Transport:   "tunnel",
+		EnrollToken: ticket.Token,
+	}, nil)
+	if err != nil || code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed one-time enroll_token, got code=%d err=%v body=%s", code, err, string(body))
 	}
 
 	adminClient := hubStack.NewClient()
@@ -648,23 +672,38 @@ func TestTier1_F2_HandleTunnelAcceptsNonBrowserNodeClientWithJoinCode(t *testing
 	})
 
 	wsURL := hub.NormalizeHubTunnelURL(hubStack.URL())
+	// Proxied 6-char JoinCode must be rejected.
+	badHdr := make(http.Header)
+	badHdr.Set("User-Agent", "mgy-node")
+	badHdr.Set("X-Mgy-Hub-Node-Name", "DialBadJC")
+	badHdr.Set("X-Mgy-Hub-Join-Code", hubStack.Hub.JoinCode())
+	badHdr.Set("X-Forwarded-For", "198.51.100.27")
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+	if cBad, rBad, errBad := dialer.Dial(wsURL, badHdr); errBad == nil {
+		_ = cBad.Close()
+		t.Fatalf("expected proxied JoinCode tunnel dial to be rejected")
+	} else if rBad != nil && rBad.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for proxied JoinCode tunnel dial, got %d", rBad.StatusCode)
+	}
+
+	// Non-browser node client with one-time EnrollToken succeeds over proxied public tunnel.
+	ticket := hubStack.Hub.IssueEnrollToken(hub.EnrollOptions{NodeName: "DialJoinNode"})
 	hdr := make(http.Header)
 	hdr.Set("User-Agent", "mgy-node")
 	hdr.Set("X-Mgy-Hub-Node-Name", "DialJoinNode")
-	hdr.Set("X-Mgy-Hub-Join-Code", hubStack.Hub.JoinCode())
+	hdr.Set(hub.HeaderHubEnrollToken, ticket.Token)
 	hdr.Set("X-Forwarded-For", "198.51.100.28")
 
-	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	conn, resp, err := dialer.Dial(wsURL, hdr)
 	if err != nil {
-		t.Fatalf("Dial tunnel with JoinCode failed: err=%v resp=%v", err, resp)
+		t.Fatalf("Dial tunnel with EnrollToken failed: err=%v resp=%v", err, resp)
 	}
 	defer conn.Close()
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("expected 101 Switching Protocols, got %d", resp.StatusCode)
 	}
-	if resp.Header.Get("X-Mgy-Hub-Assigned-Token") == "" {
-		t.Fatalf("expected X-Mgy-Hub-Assigned-Token header on join-code dial")
+	if !hub.IsRandomNodeToken(resp.Header.Get("X-Mgy-Hub-Assigned-Token")) {
+		t.Fatalf("expected random X-Mgy-Hub-Assigned-Token header on enroll dial, got %q", resp.Header.Get("X-Mgy-Hub-Assigned-Token"))
 	}
 	assignedID := resp.Header.Get(hub.HeaderHubNodeID)
 	if assignedID == "" {

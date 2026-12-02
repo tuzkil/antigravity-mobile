@@ -51,16 +51,13 @@
 ### 1. 一键安装增强版 `mgy`（推荐）或源码编译
 
 ```bash
-# macOS / Linux / Git Bash（国内镜像加速）
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
-
-# macOS / Linux / Git Bash（GitHub 直连）
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+# macOS / Linux / Git Bash（GitHub 官方固定版本标签，内部自动验证 SHA-256）
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh | bash
 ```
 
 ```powershell
-# Windows PowerShell（国内镜像加速）
-irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+# Windows PowerShell（GitHub 官方固定版本标签）
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.ps1 | iex
 ```
 
 如需自行源码编译（需 Go 1.26+）：
@@ -104,12 +101,15 @@ export MGY_PUSH_REDACT_KEEP_LABEL=1      # 可选：脱敏时保留 [机器名] 
 
 ### 3. 在各台工作站启动 Node 并打通反向隧道
 
-在你的 macOS / Linux / Windows 开发机上（确保本机已打开 Antigravity）：
+先在 Hub 侧签发短时一次性入网令牌（避免向各工作站分发长期集群密钥；可附加 `-readonly` / `-deny`）：
+```bash
+./mgy-linux-amd64 hub enroll -name Mac-Work
+```
+
+然后在你的 macOS / Linux / Windows 开发机上（确保本机已打开 Antigravity）接入；首次入网后 Hub 会签发并持久化该节点专属的独立随机 `node_token`：
 
 ```bash
-export MGY_HUB_SECRET="<与 Hub 完全一致的集群密钥>"
-
-./mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+./mgy node -hub https://hub.example.com -enroll <上一步签发的一次性令牌> -name Mac-Work -no-discovery
 ```
 
 ### 4. 手机扫码配对 & 验证集群

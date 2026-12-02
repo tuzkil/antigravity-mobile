@@ -205,7 +205,12 @@ mgy node -hub wss://hub.example.com -name Home-PC -no-discovery
 ## 五、节点权限策略、读写分离与运维管理
 
 ### 1. 配置节点只读与敏感路径黑名单
-编辑 Hub 数据目录下的 `hub_nodes.json`（默认 `~/.multigravity/hub_nodes.json`，或 `$MULTIGRAVITY_DATA_DIR/hub_nodes.json`），示例见 [`deploy/hub_nodes.example.json`](../deploy/hub_nodes.example.json)：
+方式 A（推荐，最省心）：在签发一次性入网令牌时直接附加策略，无需手改 JSON：
+```bash
+mgy hub enroll -name Prod-Readonly -readonly -deny "/Users/alice/.ssh,/home/deploy/.aws,/etc"
+```
+
+方式 B：编辑 Hub 数据目录下的 `hub_nodes.json`（默认 `~/.multigravity/hub_nodes.json`，或 `$MULTIGRAVITY_DATA_DIR/hub_nodes.json`），示例见 [`deploy/hub_nodes.example.json`](../deploy/hub_nodes.example.json)。**对已注册节点追加策略时，请务必保留其原有的 `base_url`、`transport` 与 `token` 字段**：
 
 ```json
 {
@@ -213,6 +218,8 @@ mgy node -hub wss://hub.example.com -name Home-PC -no-discovery
     {
       "id": "prod-server",
       "name": "Prod-Readonly",
+      "base_url": "http://prod-server.tunnel.mgy.local",
+      "transport": "tunnel",
       "read_only": true,
       "deny_paths": [
         "/Users/alice/.ssh",
@@ -225,19 +232,20 @@ mgy node -hub wss://hub.example.com -name Home-PC -no-discovery
 }
 ```
 
-- **`read_only: true`**：禁止在该节点上创建新会话/目录/终端、发送变更请求、执行 Git 写入、修改权限等写操作（仍可安全查看会话与状态）。
-- **`deny_paths`**：禁止文件读取、目录浏览、项目创建/克隆、工作区搜索、Git/Worktree 等接口触碰指定敏感目录及其子目录。
-- **热重注册安全**：节点重启重新连入时，Hub 的 `UpsertNode` 会完整保留运维手动配置的 `transport`、`read_only` 与 `deny_paths`，不会被节点侧覆盖。
+- **`read_only: true`**：禁止在该节点上创建新会话/目录/终端、发送变更请求、执行 Git 写入、修改权限等写操作；查看会话、Git 状态/分支、代码/文件搜索等只读查询可正常使用。
+- **`deny_paths`**：在 Hub 层与节点本机遍历/搜索层双重拦截文件读取、目录浏览、项目创建/克隆、工作区搜索、`@` 引用扫描与 Git/Worktree 对受限目录及其子目录（含符号链接目标）的访问。
+- **配置加载校验与热重注册安全**：`hub_nodes.json` 出现 JSON 语法错误或无效 LAN 记录时 Hub 启动会直接报错而不会静默丢弃策略；节点重启重新连入时，Hub 的 `UpsertNode` 会完整保留运维手动配置的 `transport`、`read_only` 与 `deny_paths`。
 
 ### 2. 读写默认分离
 当请求不带具体会话或节点上下文时（如查全局配额、拉取模型列表 vs 新建未指定项目的对话）：
 - `-readonly-default <node>`（环境变量 `MGY_HUB_READONLY_DEFAULT`）：指定只读全局请求的默认节点（例如常驻在线节点）。
 - `-write-default <node>`（环境变量 `MGY_HUB_WRITE_DEFAULT`）：指定无上下文写入/创建操作的默认节点（自动跳过 `read_only: true` 节点）。
 
-### 3. 节点重建与 `node_token` 防劫持
-- 已注册或已连线的 `node_id` 在重连 `/api/v1/hub/tunnel` 或重新注册 `/api/v1/hub/register` 时，**必须携带原持久化 `node_token`**（保存在节点本机 `~/.multigravity/hub_node.json`）。
-- 仅凭集群共享 `MGY_HUB_SECRET` 或 `JoinCode` 无法覆盖或劫持已存在的 `node_id`（Hub 会返回 `409 Conflict` 或 `403 Forbidden`）。
-- 如果某台电脑重装系统或手动清空了 `hub_node.json`，想继续沿用旧 `node_id`，请先在 Hub 侧移除旧节点记录（`mgy hub remove <node_id>`），再重新启动节点接入。
+### 3. 节点独立随机 `node_token`、一次性入网与身份隔离
+- **每节点独立随机 `node_token`**：Hub 为每个通过 `/api/v1/hub/tunnel` 或 `/api/v1/hub/register` 接入的节点签发高熵随机令牌（`mgy_ntok_...`），不再与集群 `MGY_HUB_SECRET` 绑定；老版本基于 `MGY_HUB_SECRET` 派生的 `mgy_node_...` 令牌在重连时会自动平滑轮换为随机令牌。
+- **一次性短时入网令牌（推荐）**：在公网多机环境建议用 `mgy hub enroll` 签发 15 分钟有效、用完即毁的 `mgy_enroll_...` 令牌接入新工作站，无需在工作站落盘集群密钥；公网反代入口默认禁止 6 位 `JoinCode` 入网。
+- **严格身份隔离**：节点自己的 `node_token` 在 Hub 上仅能访问 `/api/v1/hub/internal/event`（且强校验 `node_id` 一致），绝不可充当手机客户端凭据读取其他节点。
+- 如果某台电脑重装系统或手动清空了 `hub_node.json`，想继续沿用旧 `node_id`，请先在 Hub 侧移除旧节点记录（`mgy hub remove <node_id>`），再重新签发一次性令牌接入。
 
 ### 4. 常用运维命令
 ```bash

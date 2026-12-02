@@ -60,7 +60,9 @@ func isStrippedForwardHeader(k string) bool {
 		"origin", "referer", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest":
 		return true
 	default:
-		return strings.EqualFold(k, HeaderHubForwarded) || strings.EqualFold(k, HeaderHubToken)
+		return strings.EqualFold(k, HeaderHubForwarded) ||
+			strings.EqualFold(k, HeaderHubToken) ||
+			strings.EqualFold(k, proxy.HeaderHubDenyPaths)
 	}
 }
 
@@ -80,6 +82,11 @@ func (h *Hub) applyNodeHeaders(dst http.Header, src http.Header, node NodeConfig
 	if node.Token != "" {
 		dst.Set(HeaderHubToken, node.Token)
 		dst.Set("Authorization", "Bearer "+node.Token)
+	}
+	if len(node.DenyPaths) > 0 {
+		if encoded := proxy.EncodeDenyPathsHeader(node.DenyPaths); encoded != "" {
+			dst.Set(proxy.HeaderHubDenyPaths, encoded)
+		}
 	}
 	if adv := NormalizeBaseURL(h.opts.AdvertiseURL); adv != "" {
 		dst.Set(HeaderHubURL, adv)
@@ -135,9 +142,13 @@ func (h *Hub) doNodeRequest(ctx context.Context, client *http.Client, node NodeC
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	const maxNodeJSONBytes = 64 << 20 // 64 MiB safety ceiling for internal Hub->Node JSON calls
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxNodeJSONBytes+1))
 	if err != nil {
 		return resp.StatusCode, resp.Header, nil, err
+	}
+	if len(respBody) > maxNodeJSONBytes {
+		return http.StatusBadGateway, resp.Header, nil, fmt.Errorf("node response exceeded %d MiB limit", maxNodeJSONBytes>>20)
 	}
 	return resp.StatusCode, resp.Header, respBody, nil
 }
@@ -203,18 +214,47 @@ func (h *Hub) forwardHTTPToNode(
 	}
 	defer resp.Body.Close()
 
+	const maxHubInspectResponseBytes = 32 << 20 // 32 MiB passive inspection cap (covers large /btw/list responses)
+
 	if inspectResp != nil {
-		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHubInspectResponseBytes+1))
 		if readErr != nil {
 			writeJSONError(w, http.StatusBadGateway, "failed to read node response")
 			return
 		}
-		inspectResp(resp.StatusCode, respBytes)
-		copyResponseHeaders(w.Header(), resp.Header, true)
-		w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+		if len(respBytes) <= maxHubInspectResponseBytes {
+			inspectResp(resp.StatusCode, respBytes)
+			copyResponseHeaders(w.Header(), resp.Header, true)
+			w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(respBytes)
+			return
+		}
+		// Response exceeds passive JSON inspection cap: skip body parsing (pass nil so status-only
+		// hooks like BumpEvents still run), preserve upstream framing, and stream buffered prefix +
+		// remainder intact without ever truncating a 200 OK payload.
+		inspectResp(resp.StatusCode, nil)
+		copyResponseHeaders(w.Header(), resp.Header, false)
 		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(respBytes)
-		return
+		if _, wErr := w.Write(respBytes); wErr != nil {
+			return
+		}
+		flusher, canFlush := w.(http.Flusher)
+		buf := make([]byte, 32*1024)
+		for {
+			n, sErr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, wErr := w.Write(buf[:n]); wErr != nil {
+					return
+				}
+				if canFlush {
+					flusher.Flush()
+				}
+			}
+			if sErr != nil {
+				return
+			}
+		}
 	}
 
 	copyResponseHeaders(w.Header(), resp.Header, false)

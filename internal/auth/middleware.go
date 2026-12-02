@@ -250,6 +250,14 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 			}
 			if hubTok != "" {
 				if hubID, valid := policy.HubTokenValidator(hubTok); valid {
+					// On a Hub gateway (hub-node:<id>), node credentials are strictly scoped to
+					// internal node-to-Hub event reporting and MUST NEVER act as mobile client credentials.
+					if strings.HasPrefix(hubID, "hub-node:") && path != "/api/v1/hub/internal/event" {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte(`{"error":"forbidden: node token is restricted to internal node event reporting"}`))
+						return
+					}
 					device = &PairedDevice{
 						DeviceID:   hubID,
 						DeviceName: "Multigravity Hub",

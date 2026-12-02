@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-   <b>拡張版リリース</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.1)</a> &nbsp;·&nbsp; <b>詳細ガイド</b>：<a href="docs/mgy-hub-tunnel_ja.md">日本語</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> &nbsp;·&nbsp; <b>テンプレート</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>公式 iOS アプリ</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上流リポジトリ</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>拡張版リリース</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.2)</a> &nbsp;·&nbsp; <b>詳細ガイド</b>：<a href="docs/mgy-hub-tunnel_ja.md">日本語</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> &nbsp;·&nbsp; <b>テンプレート</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>公式 iOS アプリ</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上流リポジトリ</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
@@ -87,38 +87,37 @@
 
 ### 1. ワンライナーで拡張版ゲートウェイ (`mgy`) をインストール
 
-**macOS (Apple Silicon / Intel / Universal)**・**Linux (amd64 / arm64 / NAS / VPS)**・**Windows (x86_64)** に対応。**本リポジトリの Releases** から拡張版バイナリを自動取得し **SHA-256** 検証付きで導入します（日本語 / English / 简体中文自動対応）：
+**macOS (Apple Silicon / Intel / Universal)**・**Linux (amd64 / arm64 / NAS / VPS)**・**Windows (x86_64)** に対応。固定リリースリグの GitHub 公式スクリプトから**本リポジトリの Releases** を取得し、GitHub 公式の `checksums.txt` による **SHA-256** 検証付きで導入します：
 
 **macOS / Linux / Windows (Git Bash):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.ps1 | iex
 ```
 
 <details>
-<summary>中国本土ミラー経由 / ソースからのビルド</summary>
+<summary>事前確認してから実行 / 手動 SHA-256 検証 / ソースからビルド</summary>
+
+> 第三者ミラーサイト経由のスクリプトを直接 `bash` や `iex` へパイプ実行することは推奨しません。安全に手動検証する場合は以下の方法をご利用ください。
 
 ```bash
-# macOS / Linux / Git Bash（ミラー経由）
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
-```
+# 1) スクリプトを一度保存して内容を確認してから実行
+curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh
+less install.sh && bash install.sh
 
-```powershell
-# Windows PowerShell（ミラー経由）
-irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
-```
+# 2) または Releases からアーカイブと checksums.txt をダウンロードして検証
+shasum -a 256 -c checksums.txt
 
-```bash
-# ソースからビルド（Go 1.26+）:
+# 3) ソースからビルド（Go 1.26+）
 go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
 
-><sub>上流オリジナル版をご利用の場合は [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) をご覧ください。本拡張版のアップデート時は上記スクリプトを再実行するか、本リポジトリの [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) から最新版を取得してください。</sub>
+><sub>上流オリジナル版をご利用の場合は [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) をご覧ください。本拡張版のアップデート時は `mgy update` を実行するか、本リポジトリの [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) から最新版を取得してください。</sub>
 
 ### 2. 公式モバイル／Web クライアントを利用（無改造 100% 互換）
 - **iOS**：**[App Store から公式 Multigravity をダウンロード](https://apps.apple.com/app/id6835508934)**（日本語ネイティブ対応）または **[TestFlight パブリックベータ](https://testflight.apple.com/join/YM7f4aSK)**。
@@ -129,15 +128,17 @@ go build -o ./bin/mgy ./cmd/gateway
 
 **パターン A：公開マルチノード Hub ＋ 逆方向 WSS トンネル（拡張版推奨）**
 ```bash
-# 1) 公開 VPS で Headless Hub を起動（Nginx/Caddy 設定は deploy/ を参照）
+# 1) 自宅ソフトルーター / NAS / VPS で Headless Hub を起動（Nginx/Caddy 設定は deploy/ を参照）
 export MGY_HUB_SECRET="$(openssl rand -hex 32)"
 mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery -name CloudHub
 
-# 2) 各 Mac / Linux / Windows 開発機から逆方向トンネルで接続（ポート開放・VPN 不要）
-export MGY_HUB_SECRET="<Hub と同じシークレット>"
-mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+# 2) Hub 側でワークステーション用の短時間・ワンタイム登録トークンを発行（任意で -readonly 指定可）
+mgy hub enroll -name Mac-Work
 
-# 3) Hub 側でノード状態確認 ＆ QR コード表示
+# 3) 各開発機から逆方向トンネルで接続（初回登録時にノード固有のランダム node_token を自動保存）
+mgy node -hub https://hub.example.com -enroll <ワンタイムトークン> -name Mac-Work -no-discovery
+
+# 4) Hub 側でノード状態確認 ＆ QR コード表示
 mgy hub status
 mgy pair
 ```

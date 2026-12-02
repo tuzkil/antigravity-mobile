@@ -93,6 +93,11 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 		dialHeader.Set(HeaderHubToken, node.Token)
 		dialHeader.Set("Authorization", "Bearer "+node.Token)
 	}
+	if len(node.DenyPaths) > 0 {
+		if encoded := proxy.EncodeDenyPathsHeader(node.DenyPaths); encoded != "" {
+			dialHeader.Set(proxy.HeaderHubDenyPaths, encoded)
+		}
+	}
 	if proto := r.Header.Get("Sec-WebSocket-Protocol"); proto != "" {
 		dialHeader.Set("Sec-WebSocket-Protocol", proto)
 	}

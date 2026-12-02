@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-   <b>增強版下載</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.1)</a> &nbsp;·&nbsp; <b>完整部署手冊</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>部署範本</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>官方 iOS 客戶端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>增強版下載</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.2)</a> &nbsp;·&nbsp; <b>完整部署手冊</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>部署範本</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>官方 iOS 客戶端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
@@ -65,33 +65,32 @@
 
 ### 1. 一鍵安裝增強版桌面／伺服器閘道 (`mgy`)
 
-支援 **macOS (Apple Silicon / Intel / Universal)**、**Linux (amd64 / arm64 / NAS / VPS)** 與 **Windows (x86_64)**，自動從**本倉庫 Releases** 下載增強版預編譯包並驗證 **SHA-256**：
+支援 **macOS (Apple Silicon / Intel / Universal)**、**Linux (amd64 / arm64 / NAS / VPS)** 與 **Windows (x86_64)**，採用固定版本標籤的 GitHub 官方腳本，從**本倉庫 Releases** 下載預編譯包並以 GitHub 官方 `checksums.txt` 驗證 **SHA-256**：
 
 **macOS / Linux / Windows (Git Bash)：**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell)：**
 ```powershell
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.ps1 | iex
 ```
 
 <details>
-<summary>中國大陸環境鏡像加速安裝 / 原始碼編譯</summary>
+<summary>先檢視再執行 / 手動下載驗證 SHA-256 / 原始碼編譯</summary>
+
+> 不建議直接將第三方鏡像站回傳的腳本透過管線輸入 `bash` 或 `iex`。如需手動驗證可採以下方式：
 
 ```bash
-# macOS / Linux / Git Bash
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
-```
+# 1) 先下載固定版本腳本檢查後再執行
+curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh
+less install.sh && bash install.sh
 
-```powershell
-# Windows PowerShell
-irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
-```
+# 2) 或手動下載 Releases 壓縮檔與 checksums.txt 校驗 SHA-256
+shasum -a 256 -c checksums.txt
 
-```bash
-# 原始碼編譯（需 Go 1.26+）
+# 3) 原始碼編譯（需 Go 1.26+）
 go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
@@ -105,9 +104,11 @@ go build -o ./bin/mgy ./cmd/gateway
 
 ### 3. 啟動使用
 ```bash
-# 跨公網多機 Hub + 反向 WSS 隧道（詳見 docs/mgy-hub-tunnel.md）
+# 1) 在軟路由 / NAS / VPS 啟動無頭 Hub
 mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery -name CloudHub
-mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+# 2) 簽發短時一次性入網令牌並讓工作站接入（詳見 docs/mgy-hub-tunnel.md）
+mgy hub enroll -name Mac-Work
+mgy node -hub https://hub.example.com -enroll <一次性令牌> -name Mac-Work -no-discovery
 
 # 或單機快速啟動（與上游原版完全一致）
 mgy

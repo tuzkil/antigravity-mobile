@@ -20,25 +20,27 @@ import (
 
 // NodeAgentOptions configures a LAN mgy gateway (standalone or dedicated `mgy node`) participating in Hub discovery/pairing.
 type NodeAgentOptions struct {
-	DataDir            string
-	NodeName           string
-	HTTPPort           int
-	AdvertiseBaseURL   string // optional explicit LAN URL (e.g. "http://192.168.50.12:58900")
-	Version            string
-	HubURL             string // optional static Hub URL; if empty in node mode, auto-discovers via UDP
-	HubSecret          string
-	JoinCode           string
-	DiscoveryPort      int
-	DisableDiscovery   bool
-	UseTunnel          bool   // force outbound reverse WSS/yamux tunnel to Hub
-	LocalTarget        string // local HTTP addr forwarded by tunnel (defaults to 127.0.0.1:HTTPPort)
-	InsecureSkipVerify bool   // skip TLS verification for self-signed reverse-proxy Hub URLs
-	ListenLoopback     bool   // when true in PassiveStandalone mode, skip LAN UDP discovery
-	PassiveStandalone  bool   // true for ordinary `mgy`: passive discovery only, requires secondary pair code
-	IsLSHealthy        func() bool
-	Notifier           *notifier.Notifier
-	OnRelayActivated   func()                                  // optional hook invoked when Hub push relay is hot-enabled
-	OnPairPrompt       func(hubName, requesterIP, code string) // optional override for terminal prompt (useful in tests)
+	DataDir              string
+	NodeName             string
+	HTTPPort             int
+	AdvertiseBaseURL     string // optional explicit LAN URL (e.g. "http://192.168.50.12:58900")
+	AutoAdvertiseBaseURL string // auto-detected local LAN URL (does not suppress auto-tunnel for remote Hubs)
+	Version              string
+	HubURL               string // optional static Hub URL; if empty in node mode, auto-discovers via UDP
+	HubSecret            string
+	EnrollToken          string // optional short-lived single-use enrollment token (mgy_enroll_...)
+	JoinCode             string
+	DiscoveryPort        int
+	DisableDiscovery     bool
+	UseTunnel            bool   // force outbound reverse WSS/yamux tunnel to Hub
+	LocalTarget          string // local HTTP addr forwarded by tunnel (defaults to 127.0.0.1:HTTPPort)
+	InsecureSkipVerify   bool   // skip TLS verification for self-signed reverse-proxy Hub URLs
+	ListenLoopback       bool   // when true in PassiveStandalone mode, skip LAN UDP discovery
+	PassiveStandalone    bool   // true for ordinary `mgy`: passive discovery only, requires secondary pair code
+	IsLSHealthy          func() bool
+	Notifier             *notifier.Notifier
+	OnRelayActivated     func()                                  // optional hook invoked when Hub push relay is hot-enabled
+	OnPairPrompt         func(hubName, requesterIP, code string) // optional override for terminal prompt (useful in tests)
 }
 
 // NodeAgent runs on a LAN mgy gateway: it authenticates incoming Hub requests via dedicated node tokens,
@@ -48,14 +50,17 @@ type NodeAgent struct {
 	opts   NodeAgentOptions
 	client *http.Client
 
-	mu           sync.RWMutex
-	creds        NodeCredentials
-	hubURL       string
-	nodeToken    string
-	hubName      string
-	joined       bool
-	links        map[string]HubLink
-	relayEnabled bool
+	mu             sync.RWMutex
+	creds          NodeCredentials
+	hubURL         string
+	nodeToken      string
+	prevNodeToken  string
+	prevTokenUntil time.Time
+	enrollToken    string
+	hubName        string
+	joined         bool
+	links          map[string]HubLink
+	relayEnabled   bool
 
 	pairMu      sync.Mutex
 	challenges  map[string]*hubPairChallenge
@@ -73,20 +78,28 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 		creds.NodeName = name
 		changed = true
 	}
+	enrollTok := strings.TrimSpace(opts.EnrollToken)
 	if !opts.PassiveStandalone {
 		if hubURL := NormalizeHubHTTPURL(opts.HubURL); hubURL != "" && creds.HubURL != hubURL {
 			creds.HubURL = hubURL
 			changed = true
 		}
 		if sec := strings.TrimSpace(opts.HubSecret); sec != "" {
-			if creds.HubSecret != sec {
-				creds.HubSecret = sec
-				changed = true
-			}
-			derived := DeriveNodeToken(sec, creds.NodeID)
-			if creds.NodeToken == "" || creds.NodeToken != derived {
-				creds.NodeToken = derived
-				changed = true
+			if IsEnrollToken(sec) {
+				if enrollTok == "" {
+					enrollTok = sec
+				}
+				opts.HubSecret = ""
+			} else {
+				if creds.HubSecret != sec {
+					creds.HubSecret = sec
+					changed = true
+				}
+				// Never overwrite a Hub-issued independent random token (mgy_ntok_...) with a derived fallback.
+				if creds.NodeToken == "" {
+					creds.NodeToken = DeriveNodeToken(sec, creds.NodeID)
+					changed = true
+				}
 			}
 		}
 	}
@@ -112,6 +125,7 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 		opts:        opts,
 		client:      client,
 		creds:       creds,
+		enrollToken: enrollTok,
 		links:       linkMap,
 		challenges:  make(map[string]*hubPairChallenge),
 		pairLimiter: newSlidingRateLimiter(),
@@ -184,6 +198,8 @@ func (a *NodeAgent) ValidateHubRequestToken(token string) (string, bool) {
 	}
 	a.mu.RLock()
 	want := a.nodeToken
+	prev := a.prevNodeToken
+	prevUntil := a.prevTokenUntil
 	nodeID := a.creds.NodeID
 	for _, lk := range a.links {
 		if lk.NodeToken != "" && ConstantTimeEquals(token, lk.NodeToken) {
@@ -196,7 +212,17 @@ func (a *NodeAgent) ValidateHubRequestToken(token string) (string, bool) {
 	if want != "" && ConstantTimeEquals(token, want) {
 		return "hub-controller:" + nodeID, true
 	}
+	if prev != "" && time.Now().Before(prevUntil) && ConstantTimeEquals(token, prev) {
+		return "hub-controller:" + nodeID, true
+	}
 	return "", false
+}
+
+func (a *NodeAgent) effectiveLANAdvertiseURL() string {
+	if u := NormalizeBaseURL(a.opts.AdvertiseBaseURL); u != "" {
+		return u
+	}
+	return NormalizeBaseURL(a.opts.AutoAdvertiseBaseURL)
 }
 
 // Start begins LAN discovery responder and (for `mgy node` mode) Hub registration/heartbeat loop.
@@ -249,6 +275,7 @@ func (a *NodeAgent) Start(ctx context.Context) {
 
 	if a.shouldUseTunnel() {
 		go a.runTunnelLoop(ctx)
+		return
 	}
 
 	// If an explicit or persisted Hub URL is configured in `mgy node` mode, register immediately and retry until joined.
@@ -293,14 +320,20 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 	if secret == "" {
 		secret = creds.HubSecret
 	}
+	enroll := strings.TrimSpace(a.enrollToken)
+	if enroll == "" && IsEnrollToken(secret) {
+		enroll = secret
+		secret = ""
+	}
 	code := strings.TrimSpace(a.opts.JoinCode)
+	curToken := a.nodeToken
 	a.mu.RUnlock()
 
-	if secret == "" && code == "" {
-		return fmt.Errorf("hub secret or join code is required to register")
+	if secret == "" && code == "" && enroll == "" && curToken == "" {
+		return fmt.Errorf("hub secret, enroll token, join code, or node token is required to register")
 	}
 
-	advURL := NormalizeBaseURL(a.opts.AdvertiseBaseURL)
+	advURL := a.effectiveLANAdvertiseURL()
 	advPort := a.opts.HTTPPort
 	transportMode := TransportLAN
 	if a.shouldUseTunnel() {
@@ -310,16 +343,17 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 	}
 
 	reqPayload := RegisterNodeRequest{
-		NodeID:    creds.NodeID,
-		Name:      creds.NodeName,
-		BaseURL:   advURL,
-		Port:      advPort,
-		OS:        runtime.GOOS,
-		Version:   a.opts.Version,
-		Transport: transportMode,
-		Secret:    secret,
-		JoinCode:  code,
-		NodeToken: creds.NodeToken,
+		NodeID:      creds.NodeID,
+		Name:        creds.NodeName,
+		BaseURL:     advURL,
+		Port:        advPort,
+		OS:          runtime.GOOS,
+		Version:     a.opts.Version,
+		Transport:   transportMode,
+		Secret:      secret,
+		JoinCode:    code,
+		EnrollToken: enroll,
+		NodeToken:   curToken,
 	}
 	raw, err := json.Marshal(reqPayload)
 	if err != nil {
@@ -356,12 +390,19 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 	a.mu.Lock()
 	a.hubURL = hubURL
 	a.hubName = parsed.HubName
-	if parsed.NodeToken != "" {
+	if parsed.NodeToken != "" && a.nodeToken != parsed.NodeToken {
+		if a.nodeToken != "" {
+			a.prevNodeToken = a.nodeToken
+			a.prevTokenUntil = time.Now().Add(15 * time.Second)
+		}
 		a.nodeToken = parsed.NodeToken
 		a.creds.NodeToken = parsed.NodeToken
 	}
 	if parsed.NodeID != "" {
 		a.creds.NodeID = parsed.NodeID
+	}
+	if a.enrollToken != "" {
+		a.enrollToken = ""
 	}
 	a.creds.HubURL = hubURL
 	a.joined = true

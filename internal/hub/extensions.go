@@ -1778,27 +1778,91 @@ func (h *Hub) findNodeByID(nodeID string) (NodeConfig, bool) {
 	return NodeConfig{}, false
 }
 
-// prepareRegisteredNodeCredentials enforces existing-node takeover protection on /api/v1/hub/register
-// and issues a hub-derived (or random) token for newly registered nodes.
+// prepareRegisteredNodeCredentials enforces existing-node takeover protection on /api/v1/hub/register,
+// allows first-time onboarding of pre-seeded policy nodes (Token == ""), rotates legacy derived tokens,
+// and mints independent high-entropy random tokens for newly registered nodes.
 func (h *Hub) prepareRegisteredNodeCredentials(nodeID, reqToken, transport string) (canonID, token string, status int, err error) {
 	reqToken = strings.TrimSpace(reqToken)
 	if existing, exists := h.findNodeByID(nodeID); exists {
 		if !existing.Enabled {
 			return "", "", http.StatusForbidden, fmt.Errorf("node is disabled")
 		}
-		if existing.Token == "" || !ConstantTimeEquals(reqToken, existing.Token) {
+		if existing.Token == "" {
+			// Pre-seeded policy entry in hub_nodes.json: allow first-time authenticated enrollment.
+			return existing.ID, MintRandomNodeToken(), 0, nil
+		}
+		if !ConstantTimeEquals(reqToken, existing.Token) {
 			return "", "", http.StatusConflict, fmt.Errorf("node_id already registered; matching node_token required")
 		}
-		return existing.ID, existing.Token, 0, nil
+		outTok := existing.Token
+		if !existing.Static && IsLegacyDerivedNodeToken(outTok, h.store.Secret(), existing.ID) {
+			outTok = MintRandomNodeToken()
+			slog.Info("[Hub] Rotated legacy derived node token on register", "node_id", existing.ID)
+		}
+		return existing.ID, outTok, 0, nil
 	}
 	if transport == TransportTunnel && h.tunnels != nil && h.tunnels.IsConnected(nodeID) {
 		return "", "", http.StatusConflict, fmt.Errorf("tunnel already connected for node_id")
 	}
-	tok := DeriveNodeToken(h.store.Secret(), nodeID)
-	if tok == "" {
-		tok = "mgy_node_" + randomHex(24)
+	return nodeID, MintRandomNodeToken(), 0, nil
+}
+
+// IssueEnrollToken mints a short-lived single-use node enrollment ticket.
+func (h *Hub) IssueEnrollToken(opts EnrollOptions) EnrollTicket {
+	return h.store.IssueEnrollToken(opts)
+}
+
+// handleHubEnroll handles POST /gateway/hub/enroll (local admin only) to mint a short-lived
+// single-use node enrollment token so workstations never need the shared cluster secret.
+func (h *Hub) handleHubEnroll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
 	}
-	return nodeID, tok, 0, nil
+	if !isLocalAdminCaller(r) {
+		writeJSONError(w, http.StatusForbidden, "forbidden: local admin required")
+		return
+	}
+	var req struct {
+		NodeID     string   `json:"node_id"`
+		NodeName   string   `json:"node_name"`
+		Name       string   `json:"name"`
+		ReadOnly   bool     `json:"read_only"`
+		DenyPaths  []string `json:"deny_paths"`
+		TTLSeconds int      `json:"ttl_seconds"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil && err != io.EOF {
+			writeJSONError(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+	}
+	name := strings.TrimSpace(req.NodeName)
+	if name == "" {
+		name = strings.TrimSpace(req.Name)
+	}
+	ttl := defaultEnrollTokenTTL
+	if req.TTLSeconds > 0 {
+		ttl = time.Duration(req.TTLSeconds) * time.Second
+	}
+	ticket := h.store.IssueEnrollToken(EnrollOptions{
+		NodeID:    req.NodeID,
+		NodeName:  name,
+		ReadOnly:  req.ReadOnly,
+		DenyPaths: req.DenyPaths,
+		TTL:       ttl,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"hub_id":     h.hubID,
+		"hub_name":   h.hubName,
+		"token":      ticket.Token,
+		"node_id":    ticket.NodeID,
+		"node_name":  ticket.NodeName,
+		"read_only":  ticket.ReadOnly,
+		"deny_paths": ticket.DenyPaths,
+		"expires_at": ticket.ExpiresAt,
+	})
 }
 
 func isExtensionReadOnlyRPC(path string) bool {
@@ -1808,10 +1872,71 @@ func isExtensionReadOnlyRPC(path string) bool {
 		"/gateway/artifacts/snapshots",
 		"/gateway/desktop/update",
 		"/gateway/desktop/changelog",
-		"/gateway/slash-commands":
+		"/gateway/slash-commands",
+		"/gateway/git/status",
+		"/gateway/git/branches",
+		"/gateway/search/code",
+		"/gateway/search/files",
+		"/gateway/context/mentions",
+		"/gateway/cascade/revert/preview",
+		"/gateway/github/pull-requests",
+		"/gateway/tasks/background/log",
+		"/gateway/cascade/focus",
+		"/gateway/cascade/touch",
+		"/gateway/cascade/invalidate",
+		"/gateway/narration":
 		return true
 	}
 	return false
+}
+
+// forwardWorkspaceSearchWithDenyFilter forwards /gateway/search/{code,files} to a remote node
+// (propagating X-Mgy-Deny-Paths) and also strips any hits matching node.DenyPaths on the Hub
+// side as defense-in-depth for older node binaries.
+func (h *Hub) forwardWorkspaceSearchWithDenyFilter(w http.ResponseWriter, r *http.Request, node NodeConfig, overrideQuery *string, bodyBytes []byte) {
+	rawQuery := r.URL.RawQuery
+	if overrideQuery != nil {
+		rawQuery = *overrideQuery
+	}
+	ct := r.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/json"
+	}
+	code, hdr, respBody, err := h.doNodeRequest(r.Context(), h.rpcClient, node, r.Method, r.URL.Path, rawQuery, bodyBytes, ct)
+	if err != nil {
+		h.markNodeError(node.ID, err)
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("node %s unreachable: %v", node.Name, err))
+		return
+	}
+	if code == http.StatusOK && len(respBody) > 0 && len(node.DenyPaths) > 0 {
+		var envelope map[string]any
+		if json.Unmarshal(respBody, &envelope) == nil {
+			if rawResults, ok := envelope["results"].([]any); ok {
+				filtered := make([]any, 0, len(rawResults))
+				for _, item := range rawResults {
+					m, ok := item.(map[string]any)
+					if !ok {
+						filtered = append(filtered, item)
+						continue
+					}
+					hitPath := stringField(m, "path")
+					hitURI := stringField(m, "uri")
+					if h.checkNodePolicy(node, false, hitPath, hitURI) != nil {
+						continue
+					}
+					filtered = append(filtered, item)
+				}
+				envelope["results"] = filtered
+				if patched, mErr := json.Marshal(envelope); mErr == nil {
+					respBody = patched
+				}
+			}
+		}
+	}
+	copyResponseHeaders(w.Header(), hdr, true)
+	w.Header().Set("Content-Length", strconv.Itoa(len(respBody)))
+	w.WriteHeader(code)
+	_, _ = w.Write(respBody)
 }
 
 func stripNodeQueryParams(r *http.Request) *string {

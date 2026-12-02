@@ -53,6 +53,9 @@ fastlane/test_output
 # --- Secrets, Credentials & Environment ---
 .env
 .env.*
+*.env
+!*.env.example
+!deploy/**/*.env.example
 *.key
 *.pem
 *.p12

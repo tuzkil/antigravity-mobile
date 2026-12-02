@@ -396,6 +396,12 @@ func localFallbackCodeSearch(ctx context.Context, rootDir, query string, isRegex
 		if ctx.Err() != nil || len(hits) >= maxResults || scannedFiles >= maxFiles {
 			return filepath.SkipAll
 		}
+		if IsPathDeniedInContext(ctx, path) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
 			if path != rootDir && shouldSkipSearchDir(d.Name()) {
 				return filepath.SkipDir
@@ -491,6 +497,15 @@ func localFallbackFileSearch(ctx context.Context, rootDir, query string, include
 			return filepath.SkipAll
 		}
 		if path == rootDir {
+			return nil
+		}
+		if IsPathDeniedInContext(ctx, path) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() && shouldSkipSearchDir(d.Name()) {
@@ -594,6 +609,9 @@ func (p *Proxy) HandleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 				for _, r := range up.Results {
 					uri := strings.TrimSpace(r.AbsoluteURI)
 					pth := uriToFilePath(uri)
+					if IsPathDeniedInContext(ctx, pth) || IsPathDeniedInContext(ctx, uri) {
+						continue
+					}
 					rel := ""
 					for _, v := range r.WorkspaceUrisToRelativeMap {
 						if strings.TrimSpace(v) != "" {
@@ -685,6 +703,9 @@ func (p *Proxy) HandleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 					if pth == "" && localDir != "" && rel != "" {
 						pth = filepath.Join(localDir, filepath.FromSlash(rel))
 					}
+					if IsPathDeniedInContext(ctx, pth) {
+						continue
+					}
 					if rel == "" && localDir != "" && pth != "" {
 						if r, rerr := filepath.Rel(localDir, pth); rerr == nil {
 							rel = filepath.ToSlash(r)
@@ -703,6 +724,9 @@ func (p *Proxy) HandleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 					var s string
 					if json.Unmarshal(rawItem, &s) == nil && strings.TrimSpace(s) != "" {
 						pth := uriToFilePath(strings.TrimSpace(s))
+						if IsPathDeniedInContext(ctx, pth) || IsPathDeniedInContext(ctx, s) {
+							continue
+						}
 						rel := pth
 						if localDir != "" {
 							if r, rerr := filepath.Rel(localDir, pth); rerr == nil {
@@ -726,6 +750,9 @@ func (p *Proxy) HandleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 					if json.Unmarshal(rawItem, &obj) == nil {
 						uri := firstNonEmpty(strings.TrimSpace(obj.AbsoluteURI), strings.TrimSpace(obj.URI))
 						pth := firstNonEmpty(strings.TrimSpace(obj.Path), uriToFilePath(uri))
+						if IsPathDeniedInContext(ctx, pth) || IsPathDeniedInContext(ctx, uri) {
+							continue
+						}
 						if uri == "" && pth != "" {
 							uri = filePathToURI(pth)
 						}

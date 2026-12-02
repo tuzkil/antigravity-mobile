@@ -280,8 +280,9 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	hubHeadless := fs.Bool("headless", defaultHeadless, i18n.T("无头 Hub 模式（不依赖本机 Antigravity 实例，适合 NAS/服务器）", "Headless Hub mode (no local Antigravity LS required, ideal for NAS/server)"))
 	hubNameFlag := fs.String("name", firstNonEmptyEnv("MGY_NODE_NAME", "MGY_HUB_NAME"), i18n.T("Hub 或节点显示名称（用于会话/项目 [名称] 前缀）", "Hub or Node display name (used as [name] prefix in sessions/projects)"))
 	hubSecretFlag := fs.String("secret", os.Getenv("MGY_HUB_SECRET"), i18n.T("Hub 集群共享密钥（局域网同密钥节点自动免密加入）", "Shared Hub cluster secret for zero-touch LAN auto-join"))
+	hubEnrollFlag := fs.String("enroll", os.Getenv("MGY_HUB_ENROLL_TOKEN"), i18n.T("由 mgy hub enroll 签发的短时一次性入网令牌", "Short-lived single-use enrollment token from 'mgy hub enroll'"))
 	hubNodesFlag := fs.String("nodes", os.Getenv("MGY_HUB_NODES"), i18n.T("逗号分隔静态节点列表，如 M1=http://192.168.50.12:58900", "Comma-separated static LAN nodes, e.g. M1=http://192.168.50.12:58900"))
-	hubURLFlag := fs.String("hub", os.Getenv("MGY_HUB_URL"), i18n.T("目标 Hub 局域网地址，如 http://192.168.50.10:58900", "Target Hub LAN URL, e.g. http://192.168.50.10:58900"))
+	hubURLFlag := fs.String("hub", os.Getenv("MGY_HUB_URL"), i18n.T("目标 Hub 局域网或公网地址，如 http://192.168.50.10:58900 或 https://hub.example.com", "Target Hub LAN or public URL, e.g. http://192.168.50.10:58900 or https://hub.example.com"))
 	hubCodeFlag := fs.String("code", os.Getenv("MGY_HUB_CODE"), i18n.T("加入 Hub 的 6 位加入码", "6-char Hub join code"))
 	discPortFlag := fs.Int("discovery-port", defaultDiscPort, i18n.T("局域网 UDP 发现端口（默认 58901）", "LAN UDP discovery port (default 58901)"))
 	defaultTunnel := os.Getenv("MGY_NODE_TUNNEL") == "1" || strings.EqualFold(os.Getenv("MGY_NODE_TUNNEL"), "true")
@@ -299,6 +300,7 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		HubName:          strings.TrimSpace(*hubNameFlag),
 		NodeName:         strings.TrimSpace(*hubNameFlag),
 		Secret:           strings.TrimSpace(*hubSecretFlag),
+		EnrollToken:      strings.TrimSpace(*hubEnrollFlag),
 		JoinCode:         strings.TrimSpace(*hubCodeFlag),
 		HubURL:           strings.TrimSpace(*hubURLFlag),
 		DiscoveryPort:    *discPortFlag,
@@ -311,8 +313,8 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	if strings.TrimSpace(*hubNodesFlag) != "" {
 		hubCfg.StaticNodes = append(hubCfg.StaticNodes, strings.TrimSpace(*hubNodesFlag))
 	}
-	// If standalone mgy is explicitly launched with -hub / -code, enable node agent cleanly.
-	if hubCfg.Mode == modeStandalone && (hubCfg.HubURL != "" || hubCfg.JoinCode != "") {
+	// If standalone mgy is explicitly launched with -hub / -code / -enroll, enable node agent cleanly.
+	if hubCfg.Mode == modeStandalone && (hubCfg.HubURL != "" || hubCfg.JoinCode != "" || hubCfg.EnrollToken != "") {
 		hubCfg.Mode = modeNode
 	}
 
@@ -708,20 +710,21 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	} else {
 		passiveStandalone := hubCfg.Mode == modeStandalone
 		na, nErr := hub.NewNodeAgent(hub.NodeAgentOptions{
-			DataDir:            config.GetDataDir(),
-			NodeName:           gatewayName,
-			HTTPPort:           *port,
-			AdvertiseBaseURL:   lanAdvertiseURL,
-			Version:            Version,
-			HubURL:             hubCfg.HubURL,
-			HubSecret:          hubCfg.Secret,
-			JoinCode:           hubCfg.JoinCode,
-			DiscoveryPort:      hubCfg.DiscoveryPort,
-			DisableDiscovery:   disableDiscovery,
-			UseTunnel:          hubCfg.UseTunnel,
-			InsecureSkipVerify: hubCfg.InsecureTLS,
-			ListenLoopback:     listenLoopback,
-			PassiveStandalone:  passiveStandalone,
+			DataDir:              config.GetDataDir(),
+			NodeName:             gatewayName,
+			HTTPPort:             *port,
+			AutoAdvertiseBaseURL: lanAdvertiseURL,
+			Version:              Version,
+			HubURL:               hubCfg.HubURL,
+			HubSecret:            hubCfg.Secret,
+			EnrollToken:          hubCfg.EnrollToken,
+			JoinCode:             hubCfg.JoinCode,
+			DiscoveryPort:        hubCfg.DiscoveryPort,
+			DisableDiscovery:     disableDiscovery,
+			UseTunnel:            hubCfg.UseTunnel,
+			InsecureSkipVerify:   hubCfg.InsecureTLS,
+			ListenLoopback:       listenLoopback,
+			PassiveStandalone:    passiveStandalone,
 			IsLSHealthy: func() bool {
 				cur := insp.Current()
 				return cur != nil && cur.IsHealthy && cur.Port > 0

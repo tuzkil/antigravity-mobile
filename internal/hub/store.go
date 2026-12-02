@@ -1,13 +1,16 @@
 package hub
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/url"
 	"os"
@@ -19,8 +22,14 @@ import (
 )
 
 const (
-	hubNodesFilename = "hub_nodes.json"
-	hubNodeFilename  = "hub_node.json"
+	hubNodesFilename       = "hub_nodes.json"
+	hubNodeFilename        = "hub_node.json"
+	randomNodeTokenPrefix  = "mgy_ntok_"
+	enrollTokenPrefix      = "mgy_enroll_"
+	defaultJoinCodeTTL     = 15 * time.Minute
+	defaultEnrollTokenTTL  = 15 * time.Minute
+	maxEnrollTokenTTL      = 24 * time.Hour
+	maxActiveEnrollTickets = 64
 )
 
 var safeNodeIDRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
@@ -41,14 +50,42 @@ type NodeCredentials struct {
 	HubSecret string `json:"hub_secret,omitempty"`
 }
 
-// Store manages persisted Hub cluster nodes, shared secret, join code, and active node filter.
+// EnrollOptions configures a short-lived, single-use node enrollment token.
+type EnrollOptions struct {
+	NodeID    string        `json:"node_id,omitempty"`
+	NodeName  string        `json:"node_name,omitempty"`
+	ReadOnly  bool          `json:"read_only,omitempty"`
+	DenyPaths []string      `json:"deny_paths,omitempty"`
+	TTL       time.Duration `json:"-"`
+}
+
+// EnrollTicket is a short-lived, single-use credential minted by the Hub to onboard one node
+// without distributing the long-lived cluster secret to workstations.
+type EnrollTicket struct {
+	Token     string    `json:"token"`
+	NodeID    string    `json:"node_id,omitempty"`
+	NodeName  string    `json:"node_name,omitempty"`
+	ReadOnly  bool      `json:"read_only,omitempty"`
+	DenyPaths []string  `json:"deny_paths,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// JoinAuthResult describes how a node onboarding request was authorized.
+type JoinAuthResult struct {
+	Method string // "enroll" | "secret" | "join_code"
+	Ticket *EnrollTicket
+}
+
+// Store manages persisted Hub cluster nodes, shared secret, join code, enrollment tickets, and active node filter.
 type Store struct {
-	mu           sync.RWMutex
-	path         string
-	hubSecret    string
-	joinCode     string
-	activeFilter string
-	nodes        map[string]NodeConfig
+	mu               sync.RWMutex
+	path             string
+	hubSecret        string
+	joinCode         string
+	joinCodeIssuedAt time.Time
+	enrollTickets    map[string]EnrollTicket
+	activeFilter     string
+	nodes            map[string]NodeConfig
 }
 
 // NewStore loads or initializes the Hub cluster store under dataDir.
@@ -64,27 +101,57 @@ func NewStore(dataDir, secretOverride string) (*Store, error) {
 		return nil, fmt.Errorf("create hub data dir: %w", err)
 	}
 
+	now := time.Now()
 	s := &Store{
-		path:     filepath.Join(dataDir, hubNodesFilename),
-		joinCode: generateJoinCode(6),
-		nodes:    make(map[string]NodeConfig),
+		path:             filepath.Join(dataDir, hubNodesFilename),
+		joinCode:         generateJoinCode(6),
+		joinCodeIssuedAt: now,
+		enrollTickets:    make(map[string]EnrollTicket),
+		nodes:            make(map[string]NodeConfig),
 	}
 
-	if raw, err := os.ReadFile(s.path); err == nil && len(raw) > 0 {
+	raw, readErr := os.ReadFile(s.path)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("read %s: %w", s.path, readErr)
+	}
+	if readErr == nil && len(bytes.TrimSpace(raw)) > 0 {
 		var state persistedHubState
-		if err := json.Unmarshal(raw, &state); err == nil {
-			s.hubSecret = strings.TrimSpace(state.HubSecret)
-			s.activeFilter = normalizeFilter(state.ActiveFilter)
-			for _, n := range state.Nodes {
-				if id := SanitizeNodeID(n.ID); id != "" && strings.TrimSpace(n.BaseURL) != "" {
-					n.ID = id
-					n.BaseURL = NormalizeBaseURL(n.BaseURL)
-					if strings.TrimSpace(n.Name) == "" {
-						n.Name = n.ID
-					}
-					s.nodes[id] = n
-				}
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return nil, fmt.Errorf("invalid JSON in %s: %w", s.path, err)
+		}
+		s.hubSecret = strings.TrimSpace(state.HubSecret)
+		s.activeFilter = normalizeFilter(state.ActiveFilter)
+		for i, n := range state.Nodes {
+			id := SanitizeNodeID(n.ID)
+			if id == "" {
+				id = SanitizeNodeID(n.Name)
 			}
+			if id == "" || strings.EqualFold(id, LocalNodeID) {
+				return nil, fmt.Errorf("invalid node entry #%d in %s: valid non-local id is required", i, s.path)
+			}
+			n.ID = id
+			if strings.TrimSpace(n.Name) == "" {
+				n.Name = id
+			}
+			rawBase := strings.TrimSpace(n.BaseURL)
+			if rawBase == "" {
+				if strings.EqualFold(strings.TrimSpace(n.Transport), TransportLAN) {
+					return nil, fmt.Errorf("invalid node %q in %s: base_url is required for transport=lan", id, s.path)
+				}
+				n.BaseURL = TunnelBaseURL(id)
+				if strings.TrimSpace(n.Transport) == "" {
+					n.Transport = TransportTunnel
+				}
+				slog.Warn("[HubStore] Node entry missing base_url; defaulted to tunnel transport so policy is preserved",
+					"node_id", id, "base_url", n.BaseURL, "read_only", n.ReadOnly, "deny_paths", len(n.DenyPaths))
+			} else {
+				normBase := NormalizeBaseURL(rawBase)
+				if normBase == "" {
+					return nil, fmt.Errorf("invalid node %q in %s: malformed base_url %q", id, s.path, rawBase)
+				}
+				n.BaseURL = normBase
+			}
+			s.nodes[id] = n
 		}
 	}
 
@@ -133,10 +200,14 @@ func (s *Store) Secret() string {
 	return s.hubSecret
 }
 
-// JoinCode returns the current interactive LAN join code.
+// JoinCode returns the current interactive LAN join code, rotating automatically if expired.
 func (s *Store) JoinCode() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.joinCode == "" || time.Since(s.joinCodeIssuedAt) > defaultJoinCodeTTL {
+		s.joinCode = generateJoinCode(6)
+		s.joinCodeIssuedAt = time.Now()
+	}
 	return s.joinCode
 }
 
@@ -145,7 +216,92 @@ func (s *Store) RotateJoinCode() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.joinCode = generateJoinCode(6)
+	s.joinCodeIssuedAt = time.Now()
 	return s.joinCode
+}
+
+// IssueEnrollToken mints a short-lived, single-use onboarding token for one node.
+func (s *Store) IssueEnrollToken(opts EnrollOptions) EnrollTicket {
+	ttl := opts.TTL
+	if ttl <= 0 {
+		ttl = defaultEnrollTokenTTL
+	}
+	if ttl > maxEnrollTokenTTL {
+		ttl = maxEnrollTokenTTL
+	}
+	now := time.Now()
+	nodeID := SanitizeNodeID(opts.NodeID)
+	if strings.EqualFold(nodeID, LocalNodeID) {
+		nodeID = ""
+	}
+	var denyCopy []string
+	for _, p := range opts.DenyPaths {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			denyCopy = append(denyCopy, trimmed)
+		}
+	}
+	ticket := EnrollTicket{
+		Token:     enrollTokenPrefix + randomHex(20),
+		NodeID:    nodeID,
+		NodeName:  strings.TrimSpace(opts.NodeName),
+		ReadOnly:  opts.ReadOnly,
+		DenyPaths: denyCopy,
+		ExpiresAt: now.Add(ttl),
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.enrollTickets == nil {
+		s.enrollTickets = make(map[string]EnrollTicket)
+	}
+	for k, existing := range s.enrollTickets {
+		if now.After(existing.ExpiresAt) {
+			delete(s.enrollTickets, k)
+		}
+	}
+	for len(s.enrollTickets) >= maxActiveEnrollTickets {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, existing := range s.enrollTickets {
+			if oldestKey == "" || existing.ExpiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = existing.ExpiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.enrollTickets, oldestKey)
+	}
+	s.enrollTickets[ticket.Token] = ticket
+	return ticket
+}
+
+// ConsumeEnrollToken validates and atomically consumes a single-use enrollment token.
+func (s *Store) ConsumeEnrollToken(rawToken, reqNodeID string) (EnrollTicket, bool) {
+	tok := strings.TrimSpace(rawToken)
+	if !IsEnrollToken(tok) {
+		return EnrollTicket{}, false
+	}
+	now := time.Now()
+	reqID := SanitizeNodeID(reqNodeID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, t := range s.enrollTickets {
+		if now.After(t.ExpiresAt) {
+			delete(s.enrollTickets, k)
+			continue
+		}
+		if ConstantTimeEquals(tok, t.Token) {
+			if t.NodeID != "" && reqID != "" && !strings.EqualFold(t.NodeID, reqID) {
+				return EnrollTicket{}, false
+			}
+			delete(s.enrollTickets, k)
+			return t, true
+		}
+	}
+	return EnrollTicket{}, false
 }
 
 // ActiveFilter returns "" (all) or the selected node ID.
@@ -215,8 +371,12 @@ func (s *Store) UpsertNode(cfg NodeConfig) (NodeConfig, error) {
 			cfg.AddedAt = prev.AddedAt
 		}
 	}
-	if cfg.Token == "" && s.hubSecret != "" {
-		cfg.Token = DeriveNodeToken(s.hubSecret, cfg.ID)
+	if cfg.Token == "" {
+		if cfg.Static && s.hubSecret != "" {
+			cfg.Token = DeriveNodeToken(s.hubSecret, cfg.ID)
+		} else {
+			cfg.Token = MintRandomNodeToken()
+		}
 	}
 	s.nodes[cfg.ID] = cfg
 	if err := s.saveLocked(); err != nil {
@@ -303,20 +463,57 @@ func (s *Store) ValidateNodeToken(token string) (NodeConfig, bool) {
 	return NodeConfig{}, false
 }
 
-// AuthorizeJoin verifies either the Hub's shared cluster secret or the interactive join code.
+// AuthorizeJoin verifies either the Hub's shared cluster secret, one-time enrollment token, or LAN join code.
 func (s *Store) AuthorizeJoin(secret, joinCode string) bool {
+	_, ok := s.AuthorizeJoinRequest(secret, joinCode, "", "", false)
+	return ok
+}
+
+// AuthorizeJoinRequest verifies node onboarding credentials:
+//  1. Single-use short-lived enrollment token (mgy_enroll_...) — always preferred for public/workstation onboarding.
+//  2. Shared cluster secret (MGY_HUB_SECRET) — constant-time match.
+//  3. Interactive 6-char LAN join code — rejected over reverse proxies by default, TTL-bounded, and rotated on use.
+func (s *Store) AuthorizeJoinRequest(secret, joinCode, enrollToken, reqNodeID string, isProxied bool) (JoinAuthResult, bool) {
+	sec := strings.TrimSpace(secret)
+	code := strings.TrimSpace(joinCode)
+	enr := strings.TrimSpace(enrollToken)
+
+	if enr == "" && IsEnrollToken(sec) {
+		enr = sec
+	} else if enr == "" && IsEnrollToken(code) {
+		enr = code
+	}
+	if enr != "" {
+		if ticket, ok := s.ConsumeEnrollToken(enr, reqNodeID); ok {
+			tCopy := ticket
+			return JoinAuthResult{Method: "enroll", Ticket: &tCopy}, true
+		}
+		return JoinAuthResult{}, false
+	}
+
 	s.mu.RLock()
 	wantSecret := s.hubSecret
-	wantCode := s.joinCode
 	s.mu.RUnlock()
 
-	if sec := strings.TrimSpace(secret); sec != "" && wantSecret != "" && ConstantTimeEquals(sec, wantSecret) {
-		return true
+	if sec != "" && wantSecret != "" && ConstantTimeEquals(sec, wantSecret) {
+		return JoinAuthResult{Method: "secret"}, true
 	}
-	if code := strings.ToUpper(strings.TrimSpace(joinCode)); code != "" && wantCode != "" && ConstantTimeEquals(code, strings.ToUpper(wantCode)) {
-		return true
+
+	if code != "" {
+		if isProxied && os.Getenv("MGY_ALLOW_PUBLIC_JOIN_CODE") != "1" {
+			return JoinAuthResult{}, false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.joinCode != "" && time.Since(s.joinCodeIssuedAt) <= defaultJoinCodeTTL &&
+			ConstantTimeEquals(strings.ToUpper(code), strings.ToUpper(s.joinCode)) {
+			// Single-use: rotate immediately after authorizing a node join.
+			s.joinCode = generateJoinCode(6)
+			s.joinCodeIssuedAt = time.Now()
+			return JoinAuthResult{Method: "join_code"}, true
+		}
 	}
-	return false
+	return JoinAuthResult{}, false
 }
 
 // LoadOrCreateNodeCredentials loads or creates node-side credentials at <dataDir>/hub_node.json.
@@ -398,10 +595,36 @@ func ClusterFingerprint(secret string) string {
 }
 
 // DeriveNodeToken derives a deterministic per-node auth token from a shared cluster secret and node ID.
+// Used only for legacy/LAN-UDP bootstrap; Hub issues independent random tokens (MintRandomNodeToken) on handshake.
 func DeriveNodeToken(secret, nodeID string) string {
 	mac := hmac.New(sha256.New, []byte(strings.TrimSpace(secret)))
 	_, _ = mac.Write([]byte("mgy-node-v1:" + strings.TrimSpace(nodeID)))
 	return "mgy_node_" + hex.EncodeToString(mac.Sum(nil)[:24])
+}
+
+// MintRandomNodeToken generates a high-entropy, Hub-issued per-node token independent of the cluster secret.
+func MintRandomNodeToken() string {
+	return randomNodeTokenPrefix + randomHex(24)
+}
+
+// IsRandomNodeToken reports whether token uses the Hub-issued independent random token prefix.
+func IsRandomNodeToken(token string) bool {
+	return strings.HasPrefix(strings.TrimSpace(token), randomNodeTokenPrefix)
+}
+
+// IsEnrollToken reports whether token uses the single-use enrollment token prefix.
+func IsEnrollToken(token string) bool {
+	return strings.HasPrefix(strings.TrimSpace(token), enrollTokenPrefix)
+}
+
+// IsLegacyDerivedNodeToken reports whether token equals the legacy deterministic DeriveNodeToken(secret, nodeID).
+func IsLegacyDerivedNodeToken(token, secret, nodeID string) bool {
+	tok := strings.TrimSpace(token)
+	sec := strings.TrimSpace(secret)
+	if tok == "" || sec == "" || IsRandomNodeToken(tok) {
+		return false
+	}
+	return ConstantTimeEquals(tok, DeriveNodeToken(sec, nodeID))
 }
 
 // ConstantTimeEquals compares two non-empty secrets in constant time without leaking length.

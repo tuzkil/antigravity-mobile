@@ -486,6 +486,12 @@ func (p *Proxy) HandleListLocalDirs(w http.ResponseWriter, r *http.Request) {
 		currentPath = valid
 	}
 
+	denyPaths := DenyPathsFromRequest(r)
+	if IsPathDenied(denyPaths, currentPath) {
+		writeRPCError(w, http.StatusForbidden, "path access denied by node policy")
+		return
+	}
+
 	dirEntries, err := os.ReadDir(currentPath)
 	if err != nil {
 		writeRPCError(w, http.StatusForbidden, fmt.Sprintf("无法读取目录: %v", err))
@@ -522,7 +528,7 @@ func (p *Proxy) HandleListLocalDirs(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		resolvedEntry := evalSymlinksExistingPrefix(fullPath)
-		if !IsSafeFilePath(resolvedEntry) {
+		if !IsSafeFilePath(resolvedEntry) || IsPathDenied(denyPaths, fullPath) || IsPathDenied(denyPaths, resolvedEntry) {
 			continue
 		}
 

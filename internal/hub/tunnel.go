@@ -38,6 +38,8 @@ const (
 	HeaderHubSecret = "X-Mgy-Hub-Secret"
 	// HeaderHubJoinCode carries the interactive join code on reverse-tunnel handshakes.
 	HeaderHubJoinCode = "X-Mgy-Hub-Join-Code"
+	// HeaderHubEnrollToken carries a short-lived single-use enrollment token on reverse-tunnel handshakes.
+	HeaderHubEnrollToken = "X-Mgy-Hub-Enroll-Token"
 	// HeaderHubNodeName carries the node's display name during tunnel handshake.
 	HeaderHubNodeName = "X-Mgy-Hub-Node-Name"
 	// HeaderHubNodeOS carries the node's runtime OS during tunnel handshake.
@@ -503,6 +505,8 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	secret := strings.TrimSpace(r.Header.Get(HeaderHubSecret))
 	joinCode := strings.TrimSpace(r.Header.Get(HeaderHubJoinCode))
+	enrollToken := strings.TrimSpace(r.Header.Get(HeaderHubEnrollToken))
+	isProxied := auth.IsProxiedRequest(r)
 
 	var cfg NodeConfig
 	if node, ok := h.store.ValidateNodeToken(token); ok {
@@ -524,6 +528,11 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg = node
 		changed := false
+		if !cfg.Static && IsLegacyDerivedNodeToken(cfg.Token, h.store.Secret(), cfg.ID) {
+			cfg.Token = MintRandomNodeToken()
+			changed = true
+			slog.Info("[HubTunnel] Rotated legacy derived node token to independent random token", "node_id", cfg.ID)
+		}
 		if cfg.Transport != TransportTunnel {
 			cfg.Transport = TransportTunnel
 			changed = true
@@ -550,23 +559,39 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 				cfg = updated
 			}
 		}
-	} else if h.store.AuthorizeJoin(secret, joinCode) {
+	} else if joinRes, ok := h.store.AuthorizeJoinRequest(secret, joinCode, enrollToken, reqNodeID, isProxied); ok {
 		nodeID := reqNodeID
+		if joinRes.Ticket != nil && joinRes.Ticket.NodeID != "" {
+			nodeID = joinRes.Ticket.NodeID
+		}
 		if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
 			nodeID = SanitizeNodeID(reqName)
 		}
 		if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
+			if joinRes.Ticket != nil && joinRes.Ticket.NodeName != "" {
+				nodeID = SanitizeNodeID(joinRes.Ticket.NodeName)
+			}
+		}
+		if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
 			nodeID = "node-" + randomHex(4)
 		}
+		var preSeeded *NodeConfig
 		if existing, exists := h.findNodeByID(nodeID); exists {
 			if !existing.Enabled {
 				slog.Warn("[HubTunnel] Rejected tunnel connection for disabled node", "ip", clientIP, "node_id", existing.ID)
 				writeJSONError(w, http.StatusForbidden, "node is disabled")
 				return
 			}
-			slog.Warn("[HubTunnel] Rejected tunnel takeover attempt without matching node token", "ip", clientIP, "node_id", existing.ID)
-			writeJSONError(w, http.StatusConflict, "node_id already registered; matching node_token required")
-			return
+			if existing.Token != "" {
+				slog.Warn("[HubTunnel] Rejected tunnel takeover attempt without matching node token", "ip", clientIP, "node_id", existing.ID)
+				writeJSONError(w, http.StatusConflict, "node_id already registered; matching node_token required")
+				return
+			}
+			// Pre-seeded policy entry in hub_nodes.json (Token == ""): allow first-time authenticated enrollment
+			// while preserving its ReadOnly and DenyPaths policy.
+			nodeID = existing.ID
+			cp := existing
+			preSeeded = &cp
 		}
 		if h.tunnels != nil && h.tunnels.IsConnected(nodeID) {
 			slog.Warn("[HubTunnel] Rejected tunnel connection for already connected node_id", "ip", clientIP, "node_id", nodeID)
@@ -578,12 +603,29 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 
 		name := reqName
+		if name == "" && joinRes.Ticket != nil && joinRes.Ticket.NodeName != "" {
+			name = joinRes.Ticket.NodeName
+		}
+		if name == "" && preSeeded != nil && preSeeded.Name != "" {
+			name = preSeeded.Name
+		}
 		if name == "" {
 			name = nodeID
 		}
-		assignedToken := DeriveNodeToken(h.store.Secret(), nodeID)
-		if assignedToken == "" {
-			assignedToken = "mgy_node_" + randomHex(24)
+		assignedToken := MintRandomNodeToken()
+		readOnly := false
+		var denyPaths []string
+		if preSeeded != nil {
+			readOnly = preSeeded.ReadOnly
+			denyPaths = append(denyPaths, preSeeded.DenyPaths...)
+		}
+		if joinRes.Ticket != nil {
+			if joinRes.Ticket.ReadOnly {
+				readOnly = true
+			}
+			if len(joinRes.Ticket.DenyPaths) > 0 {
+				denyPaths = append(denyPaths, joinRes.Ticket.DenyPaths...)
+			}
 		}
 		upserted, err := h.store.UpsertNode(NodeConfig{
 			ID:        nodeID,
@@ -593,6 +635,8 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 			OS:        reqOS,
 			Version:   reqVersion,
 			Transport: TransportTunnel,
+			ReadOnly:  readOnly,
+			DenyPaths: denyPaths,
 			Static:    false,
 			Enabled:   true,
 		})
@@ -639,6 +683,8 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 	if h.transport != nil {
 		h.transport.CloseIdleConnections()
 	}
+	// Reset any sleeping event-watcher backoff so the Hub subscribes to /gateway/events over the new tunnel immediately.
+	h.stopRemoteEventWatcher(cfg.ID)
 	slog.Info("[HubTunnel] Reverse tunnel connected", "node_id", cfg.ID, "name", cfg.Name, "ip", clientIP)
 
 	go h.probeNodeAndRefresh(cfg)
@@ -653,6 +699,7 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 	_ = sess.Close()
 	_ = wsConn.Close()
 	if h.tunnels.Detach(cfg.ID, sess) {
+		h.stopRemoteEventWatcher(cfg.ID)
 		h.markNodeError(cfg.ID, fmt.Errorf("tunnel disconnected"))
 		h.BumpEvents()
 		slog.Info("[HubTunnel] Reverse tunnel disconnected", "node_id", cfg.ID, "name", cfg.Name)
@@ -766,11 +813,16 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 	if secret == "" {
 		secret = creds.HubSecret
 	}
+	enroll := strings.TrimSpace(a.enrollToken)
+	if enroll == "" && IsEnrollToken(secret) {
+		enroll = secret
+		secret = ""
+	}
 	code := strings.TrimSpace(a.opts.JoinCode)
 	a.mu.RUnlock()
 
-	if token == "" && secret == "" && code == "" {
-		return fmt.Errorf("hub secret, join code, or node token is required for reverse tunnel")
+	if token == "" && secret == "" && code == "" && enroll == "" {
+		return fmt.Errorf("hub secret, enroll token, join code, or node token is required for reverse tunnel")
 	}
 
 	hdr := make(http.Header)
@@ -787,6 +839,9 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 	}
 	if secret != "" {
 		hdr.Set(HeaderHubSecret, secret)
+	}
+	if enroll != "" {
+		hdr.Set(HeaderHubEnrollToken, enroll)
 	}
 	if code != "" {
 		hdr.Set(HeaderHubJoinCode, code)
@@ -831,9 +886,17 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 			changed = true
 		}
 		if assignedTok := strings.TrimSpace(resp.Header.Get(headerTunnelNodeToken)); assignedTok != "" && a.nodeToken != assignedTok {
+			if a.nodeToken != "" {
+				a.prevNodeToken = a.nodeToken
+				a.prevTokenUntil = time.Now().Add(15 * time.Second)
+			}
 			a.nodeToken = assignedTok
 			a.creds.NodeToken = assignedTok
 			changed = true
+		}
+		if a.enrollToken != "" {
+			// Single-use enrollment token has been redeemed; clear it from memory.
+			a.enrollToken = ""
 		}
 		a.joined = true
 		credsCopy := a.creds

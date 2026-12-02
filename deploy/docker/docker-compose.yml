@@ -8,8 +8,9 @@ services:
     # 仅绑定宿主机回环端口，由宿主机 Nginx / Caddy 反代提供 HTTPS/WSS
     ports:
       - "127.0.0.1:58900:58900"
+    # 请将真实 hub.env 放在仓库目录之外（如 /etc/mgy-hub/hub.env 并 chmod 600），避免进入 Docker 构建上下文
     env_file:
-      - ./hub.env
+      - ${MGY_HUB_ENV_FILE:-/etc/mgy-hub/hub.env}
     environment:
       - MULTIGRAVITY_HOST=0.0.0.0
       - MULTIGRAVITY_PORT=58900

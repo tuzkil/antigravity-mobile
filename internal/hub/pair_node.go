@@ -431,7 +431,7 @@ func (a *NodeAgent) HandleHubIssueLocalCode(w http.ResponseWriter, r *http.Reque
 		FormattedCode: FormatPairCode(code),
 		NodeID:        a.NodeID(),
 		NodeName:      a.NodeName(),
-		LANURL:        NormalizeBaseURL(a.opts.AdvertiseBaseURL),
+		LANURL:        a.effectiveLANAdvertiseURL(),
 		ExpiresIn:     int(hubPairCodeTTL.Seconds()),
 	})
 }

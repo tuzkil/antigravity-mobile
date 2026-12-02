@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -88,15 +89,39 @@ func TestBuildRouterWithHubAuthAndRegistration(t *testing.T) {
 		t.Fatalf("expected 200 for valid hub register, got %d: %s", goodRegRec.Code, goodRegRec.Body.String())
 	}
 
-	// 3. Registered node can call /api/v1/hub/internal/event using its derived token even with TrustLAN=false
-	nodeTok := hub.DeriveNodeToken("router-hub-secret", "m1")
-	evReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/internal/event", strings.NewReader(`{"type":"list_changed"}`))
+	var regResp hub.RegisterNodeResponse
+	if err := json.Unmarshal(goodRegRec.Body.Bytes(), &regResp); err != nil || !hub.IsRandomNodeToken(regResp.NodeToken) {
+		t.Fatalf("expected Hub-issued random node_token, got err=%v body=%s", err, goodRegRec.Body.String())
+	}
+
+	// 3. Derived token must NOT be accepted; Hub-issued random token works ONLY for /api/v1/hub/internal/event
+	//    and is forbidden on client/cluster routes like /gateway/hub/status.
+	derivedTok := hub.DeriveNodeToken("router-hub-secret", "m1")
+	badTokReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/internal/event", strings.NewReader(`{"type":"list_changed"}`))
+	badTokReq.RemoteAddr = "192.168.50.55:51234"
+	badTokReq.Header.Set(hub.HeaderHubToken, derivedTok)
+	badTokRec := httptest.NewRecorder()
+	router.ServeHTTP(badTokRec, badTokReq)
+	if badTokRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for legacy derived token on newly registered node, got %d: %s", badTokRec.Code, badTokRec.Body.String())
+	}
+
+	evReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/internal/event", strings.NewReader(`{"node_id":"m1","type":"list_changed"}`))
 	evReq.RemoteAddr = "192.168.50.55:51234"
-	evReq.Header.Set(hub.HeaderHubToken, nodeTok)
+	evReq.Header.Set(hub.HeaderHubToken, regResp.NodeToken)
 	evRec := httptest.NewRecorder()
 	router.ServeHTTP(evRec, evReq)
 	if evRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for node internal event with valid token, got %d: %s", evRec.Code, evRec.Body.String())
+	}
+
+	clientRouteReq := httptest.NewRequest(http.MethodGet, "/gateway/hub/status", nil)
+	clientRouteReq.RemoteAddr = "192.168.50.55:51234"
+	clientRouteReq.Header.Set(hub.HeaderHubToken, regResp.NodeToken)
+	clientRouteRec := httptest.NewRecorder()
+	router.ServeHTTP(clientRouteRec, clientRouteReq)
+	if clientRouteRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when node token accesses /gateway/hub/status, got %d: %s", clientRouteRec.Code, clientRouteRec.Body.String())
 	}
 }
 

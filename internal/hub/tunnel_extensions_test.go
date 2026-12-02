@@ -560,9 +560,20 @@ func TestHandleNodeRegisterSecurityAndTunnelBypass(t *testing.T) {
 		}
 	}
 
-	// 3. Valid transport="tunnel" from proxied public IP bypasses isDirectLANOrLoopback & validateLANTargetURL
-	//    (ignoring malicious base_url & weak caller-supplied node_token).
-	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/register", strings.NewReader(`{"node_id":"TunNodeA","name":"TunNodeA","transport":"tunnel","base_url":"http://169.254.169.254/latest","node_token":"weak-attacker-token","join_code":"`+h.JoinCode()+`"}`))
+	// 3a. Proxied 6-char join_code MUST be rejected over public reverse proxies.
+	proxiedJCReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/register", strings.NewReader(`{"node_id":"TunNodeJC","name":"TunNodeJC","transport":"tunnel","join_code":"`+h.JoinCode()+`"}`))
+	proxiedJCReq.RemoteAddr = "127.0.0.1:5001"
+	proxiedJCReq.Header.Set("X-Forwarded-For", "198.51.100.87")
+	proxiedJCRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(proxiedJCRec, proxiedJCReq)
+	if proxiedJCRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for proxied 6-char join_code, got %d %s", proxiedJCRec.Code, proxiedJCRec.Body.String())
+	}
+
+	// 3b. Valid transport="tunnel" from proxied public IP using a one-time enroll_token succeeds
+	//     (ignoring malicious base_url & weak caller-supplied node_token) and mints an independent random node_token.
+	ticket := h.IssueEnrollToken(EnrollOptions{NodeName: "TunNodeA"})
+	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/register", strings.NewReader(`{"node_id":"TunNodeA","name":"TunNodeA","transport":"tunnel","base_url":"http://169.254.169.254/latest","node_token":"weak-attacker-token","enroll_token":"`+ticket.Token+`"}`))
 	regReq.RemoteAddr = "127.0.0.1:5001"
 	regReq.Header.Set("X-Forwarded-For", "198.51.100.88")
 	regRec := httptest.NewRecorder()
@@ -574,8 +585,8 @@ func TestHandleNodeRegisterSecurityAndTunnelBypass(t *testing.T) {
 	if err := json.Unmarshal(regRec.Body.Bytes(), &regResp); err != nil {
 		t.Fatalf("decode register resp: %v", err)
 	}
-	if regResp.NodeToken == "weak-attacker-token" || regResp.NodeToken == "" {
-		t.Fatalf("expected server-derived node_token instead of weak caller token, got %q", regResp.NodeToken)
+	if regResp.NodeToken == "weak-attacker-token" || !IsRandomNodeToken(regResp.NodeToken) {
+		t.Fatalf("expected Hub-issued random node_token instead of weak caller token, got %q", regResp.NodeToken)
 	}
 	stored, ok := h.store.GetNode("TunNodeA")
 	if !ok || stored.BaseURL != "http://TunNodeA.tunnel.mgy.local" || stored.Transport != TransportTunnel {

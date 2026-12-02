@@ -112,16 +112,17 @@ type HubStatusResponse struct {
 
 // RegisterNodeRequest is sent by a LAN mgy node to POST /api/v1/hub/register.
 type RegisterNodeRequest struct {
-	NodeID    string `json:"node_id"`
-	Name      string `json:"name"`
-	BaseURL   string `json:"base_url,omitempty"`
-	Port      int    `json:"port,omitempty"`
-	OS        string `json:"os,omitempty"`
-	Version   string `json:"version,omitempty"`
-	Transport string `json:"transport,omitempty"`
-	Secret    string `json:"secret,omitempty"`
-	JoinCode  string `json:"join_code,omitempty"`
-	NodeToken string `json:"node_token,omitempty"`
+	NodeID      string `json:"node_id"`
+	Name        string `json:"name"`
+	BaseURL     string `json:"base_url,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	OS          string `json:"os,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Transport   string `json:"transport,omitempty"`
+	Secret      string `json:"secret,omitempty"`
+	JoinCode    string `json:"join_code,omitempty"`
+	EnrollToken string `json:"enroll_token,omitempty"`
+	NodeToken   string `json:"node_token,omitempty"`
 }
 
 // RegisterNodeResponse is returned by POST /api/v1/hub/register on success.

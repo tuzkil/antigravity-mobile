@@ -1442,8 +1442,8 @@ func TestTier4_S9_AsyncGitCloneCancelAndFSMkdirPolicy(t *testing.T) {
 			sawSecret = true
 		}
 	}
-	if !sawPublic || !sawSecret {
-		t.Fatalf("expected public and secret entries, got %+v", dirsOut.Entries)
+	if !sawPublic || sawSecret {
+		t.Fatalf("expected public visible and denied secret directory hidden, got %+v", dirsOut.Entries)
 	}
 
 	// Create dir inside publicDir via EncodeNodePath.

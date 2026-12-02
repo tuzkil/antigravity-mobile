@@ -35,6 +35,7 @@ type hubLaunchConfig struct {
 	HubName          string
 	NodeName         string
 	Secret           string
+	EnrollToken      string
 	JoinCode         string
 	HubURL           string
 	StaticNodes      []string
@@ -76,6 +77,9 @@ func runHubCmd(args []string) {
 		case "secret":
 			runHubSecretCmd(args[1:])
 			return
+		case "enroll", "join-token":
+			runHubEnrollCmd(args[1:])
+			return
 		case "help", "-h", "--help":
 			printHubHelp()
 			return
@@ -108,6 +112,7 @@ func printHubHelp() {
   mgy hub add <url> [-name 名称]            手动添加静态局域网节点
   mgy hub remove <id|名称>                  从 Hub 移除指定节点
   mgy hub filter <all|local|节点>           切换移动端看到的节点视图（立即同步刷新）
+  mgy hub enroll [-name 名称] [-readonly]   签发短时一次性节点入网令牌（推荐公网工作站使用，免分发集群密钥）
   mgy hub secret                            查看集群共享密钥与免交互加入命令
 
   被接入主机管理 (在普通 mgy 机器上执行):
@@ -128,10 +133,11 @@ Hub 启动参数 (mgy hub):
   -write-default <节点>     无明确目标时写入/创建操作的默认节点
 
 Node 启动参数 (mgy node):
-  -hub <URL>                Hub 地址，如 http://192.168.50.10:58900 或 wss://hub.example.com
-  -tunnel                   启用主动出站 WSS/yamux 反向隧道（适合公网/NAT 穿透接入）
+  -hub <URL>                Hub 地址，如 http://192.168.50.10:58900 或 https://hub.example.com
+  -tunnel                   强制启用出站 WSS/yamux 反向隧道（连接公网 Hub 时自动启用）
   -insecure                 反向隧道与 Hub API 跳过 TLS 证书校验（自签证书场景）
-  -code <加入码>            Hub 启动看板打印的 6 位加入码
+  -enroll <令牌>            由 mgy hub enroll 签发的短时一次性入网令牌（环境变量: MGY_HUB_ENROLL_TOKEN）
+  -code <加入码>            Hub 启动看板打印的 6 位局域网一次性加入码
   -secret <密钥>            与 Hub 一致的集群共享密钥（环境变量: MGY_HUB_SECRET）
   -name <名称>              节点显示名称，会话与项目将自动标注为 [名称]（默认取主机名）
 `)
@@ -189,6 +195,7 @@ Usage:
   mgy hub add <url> [-name NAME]            Add a static LAN node to the Hub
   mgy hub remove <id|name>                  Remove a node from the Hub
   mgy hub filter <all|local|node>           Switch active node filter (instantly pushes refresh)
+  mgy hub enroll [-name NAME] [-readonly]   Issue a short-lived one-time node enrollment token (recommended for public Hubs)
   mgy hub secret                            Print cluster secret and one-line node join command
 
   Host-Side Hub Authorization (run on an ordinary mgy machine):
@@ -209,10 +216,11 @@ Hub Flags (mgy hub):
   -write-default <node>     Default node ID/name for write/creation requests
 
 Node Flags (mgy node):
-  -hub <url>                Hub URL, e.g. http://192.168.50.10:58900 or wss://hub.example.com
-  -tunnel                   Enable outbound reverse WSS/yamux tunnel (for NAT/public Hub)
+  -hub <url>                Hub URL, e.g. http://192.168.50.10:58900 or https://hub.example.com
+  -tunnel                   Force outbound reverse WSS/yamux tunnel (auto-enabled for remote Hub URLs)
   -insecure                 Skip TLS certificate verification for Hub connection
-  -code <join-code>         6-char join code shown on Hub startup banner
+  -enroll <token>           Short-lived single-use enrollment token from 'mgy hub enroll' (env: MGY_HUB_ENROLL_TOKEN)
+  -code <join-code>         One-time 6-char LAN join code shown on Hub startup banner
   -secret <secret>          Shared cluster secret matching Hub (env: MGY_HUB_SECRET)
   -name <name>              Node display name prefixed as [name] in lists (default: hostname)
 `)
@@ -767,4 +775,69 @@ func runHubSecretCmd(args []string) {
 	}
 	fmt.Printf("Hub Cluster Secret: %s\n", secret)
 	fmt.Printf("Node Auto-Join Cmd: mgy node -hub http://%s:%d -secret %s\n", lanIP, defaultPort(), secret)
+	fmt.Println(i18n.T("提示: 公网/多机环境推荐使用 `mgy hub enroll` 签发一次性短时入网令牌，避免向工作站分发共享密钥。",
+		"Tip: For public/multi-machine Hubs, prefer `mgy hub enroll` to issue a one-time short-lived enrollment token instead of sharing the cluster secret."))
+}
+
+func runHubEnrollCmd(args []string) {
+	fs := flag.NewFlagSet("hub enroll", flag.ExitOnError)
+	portFlag := fs.Int("port", defaultPort(), "Hub port")
+	idFlag := fs.String("id", "", "Optional pinned node ID")
+	nameFlag := fs.String("name", "", "Optional default node display name")
+	ttlFlag := fs.Duration("ttl", 15*time.Minute, "Enrollment token validity duration (e.g. 15m, 1h)")
+	roFlag := fs.Bool("readonly", false, "Mark enrolled node as read-only")
+	denyFlag := fs.String("deny", "", "Comma-separated deny_paths to attach to enrolled node")
+	_ = fs.Parse(args)
+
+	var denyPaths []string
+	for _, part := range strings.Split(*denyFlag, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			denyPaths = append(denyPaths, p)
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"node_id":     strings.TrimSpace(*idFlag),
+		"node_name":   strings.TrimSpace(*nameFlag),
+		"read_only":   *roFlag,
+		"deny_paths":  denyPaths,
+		"ttl_seconds": int(ttlFlag.Seconds()),
+	})
+	u := fmt.Sprintf("http://127.0.0.1:%d/gateway/hub/enroll", *portFlag)
+	req, _ := http.NewRequest(http.MethodPost, u, bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	if tok := loadAdminTokenForCLI(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := hubAdminHTTPClient().Do(req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "❌ HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
+		os.Exit(1)
+	}
+	var out struct {
+		Token     string    `json:"token"`
+		NodeID    string    `json:"node_id"`
+		NodeName  string    `json:"node_name"`
+		ReadOnly  bool      `json:"read_only"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.Token == "" {
+		fmt.Fprintf(os.Stderr, "❌ unexpected hub response: %s\n", strings.TrimSpace(string(body)))
+		os.Exit(1)
+	}
+	fmt.Printf("One-Time Enroll Token: %s\n", out.Token)
+	fmt.Printf("Expires At:            %s\n", out.ExpiresAt.Local().Format(time.RFC3339))
+	if out.ReadOnly {
+		fmt.Println("Policy:                read_only=true")
+	}
+	nameArg := ""
+	if out.NodeName != "" {
+		nameArg = fmt.Sprintf(" -name %q", out.NodeName)
+	}
+	fmt.Printf("Join Command:          mgy node -hub https://<your-hub-domain> -enroll %s%s -no-discovery\n", out.Token, nameArg)
 }

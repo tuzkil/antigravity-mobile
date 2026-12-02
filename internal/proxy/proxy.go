@@ -834,6 +834,7 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 
 // ServeHTTP handles incoming HTTP requests.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	// Gateway meta APIs
 	if r.URL.Path == "/gateway/status" {
 		p.handleStatus(w, r)

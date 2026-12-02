@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-   <b>增强版下载</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.1)</a> &nbsp;·&nbsp; <b>完整部署手册</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>部署模板</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>官方 iOS 客户端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>增强版下载</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.2)</a> &nbsp;·&nbsp; <b>完整部署手册</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>部署模板</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>官方 iOS 客户端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
@@ -88,39 +88,40 @@
 
 ### 1. 一键安装增强版桌面 / 服务器网关 (`mgy`)
 
-支持 **macOS (Apple Silicon / Intel / Universal)**、**Linux (amd64 / arm64 / NAS / VPS)** 与 **Windows (x86_64)**，脚本自动从**本仓库 Releases** 下载增强版预编译包并执行官方 **SHA-256** 校验（中/英/日三语自适应）：
+支持 **macOS (Apple Silicon / Intel / Universal)**、**Linux (amd64 / arm64 / NAS / VPS)** 与 **Windows (x86_64)**。安装脚本从 **GitHub 官方固定版本标签** 获取，自动从**本仓库 Releases** 下载增强版预编译包，并强制从 GitHub 官方源拉取 `checksums.txt` 执行 **SHA-256** 校验（脚本内部已支持在校验前提下自动利用加速节点下载安装包）：
 
-**macOS / Linux / Windows (Git Bash) — 国内镜像加速：**
+**macOS / Linux / Windows (Git Bash) — GitHub 官方直连（推荐）：**
 ```bash
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh | bash
 ```
 
-**Windows (PowerShell) — 国内镜像加速：**
+**Windows (PowerShell) — GitHub 官方直连（推荐）：**
 ```powershell
-irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.ps1 | iex
 ```
 
 <details>
-<summary>海外 / 已配置代理（GitHub 官方直连）或手动下载 / 源码编译</summary>
+<summary>无代理直连困难时的安全替代方案（手动下载校验 / 源码编译）</summary>
 
-```bash
-# macOS / Linux / Git Bash（GitHub 直连）
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
-```
+> 为避免第三方镜像站篡改安装脚本的风险，**不建议**将第三方镜像返回的脚本直接通过管道喂给 `bash` 或 `iex`。如无法直接访问 `raw.githubusercontent.com`，建议采用以下两种安全方式之一：
 
-```powershell
-# Windows PowerShell（GitHub 直连）
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
-```
-
-```bash
-# 或手动下载 Releases 压缩包：https://github.com/tuzkil/antigravity-mobile/releases/latest
-# 或从源码编译（需 Go 1.26+）：
-go build -o ./bin/mgy ./cmd/gateway
-```
+1. **下载预编译压缩包并用官方 `checksums.txt` 校验 SHA-256**：
+   从 [Releases (`v1.3.0-hub.2`)](https://github.com/tuzkil/antigravity-mobile/releases/latest) 下载对应平台压缩包及 `checksums.txt`：
+   ```bash
+   shasum -a 256 -c checksums.txt   # macOS（Linux 使用 sha256sum -c checksums.txt）
+   ```
+2. **先下载脚本人工检查内容，再本地执行**：
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh
+   less install.sh && bash install.sh
+   ```
+3. **从源码自行编译（需 Go 1.26+）**：
+   ```bash
+   go build -o ./bin/mgy ./cmd/gateway
+   ```
 </details>
 
-><sub>如需安装原作者原版网关，请前往上游仓库 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)。本增强版后续升级重新运行上述一键脚本或从本仓库 [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) 下载覆盖即可。</sub>
+><sub>如需安装原作者原版网关，请前往上游仓库 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)。本增强版后续升级可直接执行 `mgy update` 或从本仓库 [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) 下载覆盖。</sub>
 
 ### 2. 安装官方手机端 / 打开网页端（零改动 100% 兼容）
 
@@ -133,15 +134,17 @@ go build -o ./bin/mgy ./cmd/gateway
 
 **方式 A：跨公网多机聚合 Hub + 反向 WSS 隧道（增强版推荐）**
 ```bash
-# 1) 公网服务器 / VPS 启动无头 Hub（配 Nginx/Caddy 反代，模板见 deploy/）
+# 1) 在软路由 / NAS / VPS 启动无头 Hub（配 Nginx/Caddy 反代，模板见 deploy/）
 export MGY_HUB_SECRET="$(openssl rand -hex 32)"
 mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery -name CloudHub
 
-# 2) 各台 Mac / Linux / Windows 开发机反向接入公网 Hub（免开端口、免 VPN）
-export MGY_HUB_SECRET="<与 Hub 一致的密钥>"
-mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+# 2) 在 Hub 侧为每台工作站签发短时一次性入网令牌（免向工作站分发共享密钥，可附带 -readonly）
+mgy hub enroll -name Mac-Work
 
-# 3) 在 Hub 上查看在线节点并生成配对二维码
+# 3) 在各台 Mac / Linux / Windows 开发机反向接入公网 Hub（首次入网后自动持久化独立随机 node_token）
+mgy node -hub https://hub.example.com -enroll <上一步签发的一次性令牌> -name Mac-Work -no-discovery
+
+# 4) 在 Hub 上查看在线节点并生成手机配对二维码
 mgy hub status
 mgy pair
 ```

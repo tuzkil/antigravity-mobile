@@ -467,6 +467,9 @@ func scanWorkspaceMentions(ctx context.Context, root, queryLower string, limit i
 			return
 		}
 		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if IsPathDeniedInContext(ctx, abs) {
+			return
+		}
 		uri := filePathToURI(abs)
 		if seen[uri] {
 			return
@@ -560,6 +563,12 @@ func scanWorkspaceMentions(ctx context.Context, root, queryLower string, limit i
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if IsPathDeniedInContext(ctx, path) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

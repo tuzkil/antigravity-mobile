@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-   <b>Enhanced Releases</b>: <a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.1)</a> &nbsp;·&nbsp; <b>Full Guides</b>: <a href="docs/mgy-hub-tunnel_en.md">English</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>Templates</b>: <a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>Official iOS App</b>: <a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>Upstream</b>: <a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>Enhanced Releases</b>: <a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.2)</a> &nbsp;·&nbsp; <b>Full Guides</b>: <a href="docs/mgy-hub-tunnel_en.md">English</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>Templates</b>: <a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>Official iOS App</b>: <a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>Upstream</b>: <a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
@@ -87,38 +87,37 @@ Upstream **Multigravity (`mgy`)** is already a fantastic single-host and same-LA
 
 ### 1. One-Line Install Desktop / Server Gateway (`mgy`)
 
-Supports **macOS (Apple Silicon / Intel / Universal)**, **Linux (amd64 / arm64 / NAS / VPS)**, and **Windows (x86_64)**. Automatically downloads pre-built binaries from **this fork's Releases** with **SHA-256** verification:
+Supports **macOS (Apple Silicon / Intel / Universal)**, **Linux (amd64 / arm64 / NAS / VPS)**, and **Windows (x86_64)**. Uses the release-pinned official GitHub script, downloading pre-built binaries from **this fork's Releases** and verifying **SHA-256** checksums fetched strictly from GitHub:
 
 **macOS / Linux / Windows (Git Bash):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.ps1 | iex
 ```
 
 <details>
-<summary>Mainland China Mirror Acceleration / Build from Source</summary>
+<summary>Download & Inspect First / Manual Archive Verification / Build from Source</summary>
+
+> Never pipe scripts fetched from untrusted third-party mirrors directly into `bash` or `iex`. If you prefer to verify manually:
 
 ```bash
-# macOS / Linux / Git Bash (China mirror)
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
-```
+# 1) Download and inspect the pinned install script before running
+curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh
+less install.sh && bash install.sh
 
-```powershell
-# Windows PowerShell (China mirror)
-irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
-```
+# 2) Or download release archive + checksums.txt from Releases and verify SHA-256:
+shasum -a 256 -c checksums.txt
 
-```bash
-# Or build from source (Go 1.26+):
+# 3) Or build from source (Go 1.26+):
 go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
 
-><sub>Looking for the original upstream edition? Visit [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile). To upgrade this enhanced edition later, re-run the install script above or download from [this repository's Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest).</sub>
+><sub>Looking for the original upstream edition? Visit [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile). To upgrade this enhanced edition later, run `mgy update` or download from [this repository's Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest).</sub>
 
 ### 2. Install the Official Mobile / Web Client (100% Compatible, Zero Changes)
 - **iOS**: Download the official **[Multigravity app on the App Store](https://apps.apple.com/app/id6835508934)** or join **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)**.
@@ -129,15 +128,17 @@ go build -o ./bin/mgy ./cmd/gateway
 
 **Option A: Public Multi-Node Hub + Reverse WSS Tunnel (Recommended)**
 ```bash
-# 1) Start Headless Hub on your public VPS (behind Nginx/Caddy, see deploy/)
+# 1) Start Headless Hub on your soft router / NAS / VPS (behind Nginx/Caddy, see deploy/)
 export MGY_HUB_SECRET="$(openssl rand -hex 32)"
 mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery -name CloudHub
 
-# 2) Connect each Mac / Linux / Windows workstation over outbound WSS tunnel
-export MGY_HUB_SECRET="<same-secret-as-hub>"
-mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+# 2) Mint a short-lived one-time enrollment token on the Hub (avoids sharing cluster secret; optional -readonly)
+mgy hub enroll -name Mac-Work
 
-# 3) Verify cluster status & display pairing QR code on Hub
+# 3) Connect each workstation over outbound WSS tunnel (auto-persists an independent random node_token)
+mgy node -hub https://hub.example.com -enroll <one-time-token> -name Mac-Work -no-discovery
+
+# 4) Verify cluster status & display pairing QR code on Hub
 mgy hub status
 mgy pair
 ```

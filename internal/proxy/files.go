@@ -530,16 +530,26 @@ func (p *Proxy) resolveCascadeWorkspaceDirs(ctx context.Context, cascadeID strin
 func (p *Proxy) resolveFilePathForRequest(ctx context.Context, rawURI, cascadeID string) (string, error) {
 	filePath, err := resolveLocalFilePathWithWorkspaces(rawURI, cascadeID, nil)
 	if err == nil && isExistingReadableFile(filePath) {
+		if IsPathDeniedInContext(ctx, filePath) {
+			return "", errAccessRestricted
+		}
 		return filePath, nil
 	}
 	if p == nil || strings.TrimSpace(cascadeID) == "" || !shouldTryCascadeWorkspaceLookup(rawURI, err) {
+		if err == nil && filePath != "" && IsPathDeniedInContext(ctx, filePath) {
+			return "", errAccessRestricted
+		}
 		return filePath, err
 	}
 	wsDirs := p.resolveCascadeWorkspaceDirs(ctx, cascadeID)
 	if len(wsDirs) == 0 {
 		return filePath, err
 	}
-	return resolveLocalFilePathWithWorkspaces(rawURI, cascadeID, wsDirs)
+	filePath, err = resolveLocalFilePathWithWorkspaces(rawURI, cascadeID, wsDirs)
+	if err == nil && filePath != "" && IsPathDeniedInContext(ctx, filePath) {
+		return "", errAccessRestricted
+	}
+	return filePath, err
 }
 
 func isWindowsDriveLetter(b byte) bool {
@@ -1363,6 +1373,7 @@ func readFileContentFromResolvedPath(filePath string) (*FileContentResult, error
 
 // HandleFileContent handles GET /api/v1/files/content?uri=...&cascade_id=...
 func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1449,6 +1460,7 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 // HandleFileRaw streams binary or raw file contents with proper Content-Disposition and Range support.
 // GET /api/v1/files/raw?uri=...&cascade_id=...
 func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return

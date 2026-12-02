@@ -641,6 +641,10 @@ func (h *Hub) handleWorkspaceOrCreationRoute(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
+	if (r.URL.Path == "/gateway/search/code" || r.URL.Path == "/gateway/search/files") && len(remoteNode.DenyPaths) > 0 {
+		h.forwardWorkspaceSearchWithDenyFilter(w, r, remoteNode, overrideQuery, bodyBytes)
+		return
+	}
 	h.forwardHTTPToNode(w, r, remoteNode, "", overrideQuery, bodyBytes, inspect)
 }
 

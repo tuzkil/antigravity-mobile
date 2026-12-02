@@ -621,6 +621,13 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 
 		path := r.URL.Path
 
+		// Defense-in-depth: node credentials (hub-node:<id>) may ONLY access internal node event reporting.
+		if dev, ok := auth.DeviceFromContext(r.Context()); ok && dev != nil &&
+			strings.HasPrefix(dev.DeviceID, "hub-node:") && path != "/api/v1/hub/internal/event" {
+			writeJSONError(w, http.StatusForbidden, "forbidden: node token is restricted to internal node event reporting")
+			return
+		}
+
 		// 1. Hub cluster management & internal node-to-hub endpoints
 		switch {
 		case path == "/api/v1/hub/register":
@@ -637,6 +644,9 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			return
 		case path == "/gateway/hub/nodes" || strings.HasPrefix(path, "/gateway/hub/nodes/"):
 			h.handleHubNodes(w, r)
+			return
+		case path == "/gateway/hub/enroll":
+			h.handleHubEnroll(w, r)
 			return
 		case path == "/gateway/hub/filter":
 			h.handleHubFilter(w, r)
@@ -1083,23 +1093,51 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "forbidden: hub node registration is restricted to direct LAN callers")
 		return
 	}
-	if !h.store.AuthorizeJoin(req.Secret, req.JoinCode) {
-		throttled := h.ext != nil && h.ext.recordRegAuthFailure(rateKey)
-		slog.Warn("[Hub] Rejected unauthorized node registration attempt", "ip", clientIP, "name", req.Name)
-		if throttled {
-			w.Header().Set("Retry-After", "300")
-			writeJSONError(w, http.StatusTooManyRequests, "too many failed registration attempts")
+	var (
+		joinRes      JoinAuthResult
+		authedByTok  bool
+		authedNode   NodeConfig
+		isProxiedReq = auth.IsProxiedRequest(r)
+	)
+	if existing, ok := h.store.ValidateNodeToken(req.NodeToken); ok {
+		reqID := SanitizeNodeID(req.NodeID)
+		if reqID == "" || strings.EqualFold(reqID, existing.ID) {
+			authedByTok = true
+			authedNode = existing
+		}
+	}
+	if !authedByTok {
+		var ok bool
+		joinRes, ok = h.store.AuthorizeJoinRequest(req.Secret, req.JoinCode, req.EnrollToken, req.NodeID, isProxiedReq)
+		if !ok {
+			throttled := h.ext != nil && h.ext.recordRegAuthFailure(rateKey)
+			slog.Warn("[Hub] Rejected unauthorized node registration attempt", "ip", clientIP, "name", req.Name)
+			if throttled {
+				w.Header().Set("Retry-After", "300")
+				writeJSONError(w, http.StatusTooManyRequests, "too many failed registration attempts")
+				return
+			}
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized: invalid hub secret, enroll token, or join code")
 			return
 		}
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized: invalid hub secret or join code")
-		return
 	}
 	if h.ext != nil {
 		h.ext.clearRegAuthFailure(rateKey)
 	}
 
 	nodeID := SanitizeNodeID(req.NodeID)
+	if authedByTok {
+		nodeID = authedNode.ID
+	} else if joinRes.Ticket != nil && joinRes.Ticket.NodeID != "" {
+		nodeID = joinRes.Ticket.NodeID
+	}
 	name := strings.TrimSpace(req.Name)
+	if name == "" && joinRes.Ticket != nil && joinRes.Ticket.NodeName != "" {
+		name = joinRes.Ticket.NodeName
+	}
+	if name == "" && authedByTok && authedNode.Name != "" {
+		name = authedNode.Name
+	}
 	if name == "" {
 		name = nodeID
 	}
@@ -1144,6 +1182,13 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		baseURL = TunnelBaseURL(nodeID)
 	}
 
+	readOnly := false
+	var denyPaths []string
+	if joinRes.Ticket != nil {
+		readOnly = joinRes.Ticket.ReadOnly
+		denyPaths = append(denyPaths, joinRes.Ticket.DenyPaths...)
+	}
+
 	cfg, err := h.store.UpsertNode(NodeConfig{
 		ID:        nodeID,
 		Name:      name,
@@ -1152,6 +1197,8 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		OS:        strings.TrimSpace(req.OS),
 		Version:   strings.TrimSpace(req.Version),
 		Transport: transport,
+		ReadOnly:  readOnly,
+		DenyPaths: denyPaths,
 		Static:    false,
 		Enabled:   true,
 	})
@@ -1161,8 +1208,6 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("[Hub] Registered node", "node_id", cfg.ID, "name", cfg.Name, "transport", cfg.Transport, "url", cfg.BaseURL)
-	go h.probeNodeAndRefresh(cfg)
-
 	writeJSON(w, http.StatusOK, RegisterNodeResponse{
 		Status:    "ok",
 		HubID:     h.hubID,
@@ -1171,6 +1216,10 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		NodeName:  cfg.Name,
 		NodeToken: cfg.Token,
 	})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	go h.probeNodeAndRefresh(cfg)
 }
 
 // handleInternalNodeEvent handles POST /api/v1/hub/internal/event pushed by registered remote nodes.
@@ -1196,6 +1245,11 @@ func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid event json")
 		return
 	}
+	if claimedID := SanitizeNodeID(ev.NodeID); claimedID != "" && !strings.EqualFold(claimedID, node.ID) {
+		writeJSONError(w, http.StatusForbidden, "event node_id does not match authenticated node token")
+		return
+	}
+	ev.NodeID = node.ID
 
 	nodeName := node.Name
 	if strings.TrimSpace(ev.NodeName) != "" && nodeName == "" {

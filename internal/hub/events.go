@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -251,7 +252,8 @@ func (h *Hub) runRemoteEventWatcher(ctx context.Context, node NodeConfig) {
 
 		dialer := websocket.Dialer{
 			Proxy:            nil,
-			HandshakeTimeout: 3 * time.Second,
+			NetDialContext:   h.dialTunnelOrDirect(&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}),
+			HandshakeTimeout: 5 * time.Second,
 		}
 		conn, resp, err := dialer.DialContext(ctx, wsURL, header)
 		if err != nil {
