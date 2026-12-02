@@ -1,6 +1,6 @@
 # Multigravity Hub Enhanced（`mgy-hub` 增强版）
 
-> 🌐 **简体中文** &nbsp;|&nbsp; [完整部署与运维手册 (ZH)](docs/mgy-hub-tunnel.md) &nbsp;|&nbsp; [Complete Guide (EN)](docs/mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [日本語ガイド (JA)](docs/mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](deploy/README.md) &nbsp;|&nbsp; [上游原版 README](README.md)
+> 🌐 **简体中文** &nbsp;|&nbsp; [完整部署与运维手册 (ZH)](docs/mgy-hub-tunnel.md) &nbsp;|&nbsp; [Complete Guide (EN)](docs/mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [日本語ガイド (JA)](docs/mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](deploy/README.md) &nbsp;|&nbsp; [项目主页 README](README.md)
 
 本项目是基于开源项目 [**GHSaiMo/antigravity-mobile (Multigravity / `mgy`)**](https://github.com/GHSaiMo/antigravity-mobile)（MIT License，`v1.3.0+` 基线）构建的 **多机聚合中枢增强旁支（Fork）**。
 
@@ -45,8 +45,22 @@
 
 > 详细配置、Docker / systemd / macOS `launchd`、节点策略与排错指南请直接查看 **[docs/mgy-hub-tunnel.md](docs/mgy-hub-tunnel.md)**（English: **[docs/mgy-hub-tunnel_en.md](docs/mgy-hub-tunnel_en.md)**）。
 
-### 1. 编译二进制（需 Go 1.26+）
+### 1. 一键安装增强版 `mgy`（推荐）或源码编译
 
+```bash
+# macOS / Linux / Git Bash（国内镜像加速）
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+
+# macOS / Linux / Git Bash（GitHub 直连）
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+```
+
+```powershell
+# Windows PowerShell（国内镜像加速）
+irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+```
+
+如需自行源码编译（需 Go 1.26+）：
 ```bash
 # 编译当前本机二进制（用于工作站）
 go build -o ./mgy ./cmd/gateway
@@ -114,9 +128,10 @@ export MGY_HUB_SECRET="<与 Hub 完全一致的集群密钥>"
 | :--- | :--- |
 | [docs/mgy-hub-tunnel.md](docs/mgy-hub-tunnel.md) | 完整中文指南：架构、部署、反代、安全策略、环境变量全表、FAQ、上游同步与拆 PR |
 | [docs/mgy-hub-tunnel_en.md](docs/mgy-hub-tunnel_en.md) | Complete English documentation for deployment, security policies, CLI/env reference & troubleshooting |
+| [docs/mgy-hub-tunnel_ja.md](docs/mgy-hub-tunnel_ja.md) | 日本語完全ガイド：構成・デプロイ・セキュリティ・バグ修正・上流追従 |
 | [deploy/README.md](deploy/README.md) | 开箱即用的脱敏部署模板（Nginx / Caddy / systemd / macOS launchd / Docker / 环境变量与节点策略示例） |
 | [docs/hub_guide.md](docs/hub_guide.md) | 上游原版局域网 6 位确认码热配对指南（本旁支完全兼容） |
-| [README.md](README.md) | 上游原版 Multigravity 全栈介绍（iOS / Android / Web / 桌面网关） |
+| [README.md](README.md) | 项目主页（一键安装、对比一览与客户端完整界面展示） |
 
 ---
 

@@ -1,28 +1,20 @@
-# Multigravity 📱✨
+# Multigravity Hub Enhanced (`mgy-hub` Enhanced) 📱✨
 
 <p align="center">
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <b>English</b> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
 </p>
 
-> **The Full-Stack Mobile & Remote Companion for Google Antigravity AI Agent.**  
-> Real-time chats, decision approvals, multi-agent workflows, context watermarks, and quota monitoring on your iPhone, iPhone Duo, iPad, Android, or mobile browser — anytime, anywhere.  
-> 
-> *The repository is named `antigravity-mobile`, the official product brand is **Multigravity**, and the global CLI tool is **`mgy`**.*
->
-> 🧩 **Enhanced `mgy-hub` Fork**: Built on top of upstream [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) (MIT) with a low-intrusion plugin architecture adding cross-internet **WSS/`yamux` reverse tunnels**, **full multi-node aggregation**, **offline snapshots & node safety policies**, and `/btw` + cross-node slash-command fixes (100% compatible with unmodified App Store / Android / PWA clients). See **[Fork Overview (ZH)](README_HUB.md)**, **[Full Guide (EN)](docs/mgy-hub-tunnel_en.md)**, and **[Deploy Templates (`deploy/`)](deploy/README.md)**.
+> **Cross-Internet Multi-Node Hub Enhanced Fork of Multigravity (`mgy`).**  
+> Built on top of [**GHSaiMo/antigravity-mobile**](https://github.com/GHSaiMo/antigravity-mobile) (MIT License, `v1.3.0+` baseline `c3ffb91b`) using a **low-intrusion plugin architecture**. Preserves 100% compatibility with standalone `mgy` and **unmodified official iOS App Store / Android / Web PWA clients**, while adding **cross-internet WSS/`yamux` reverse tunnels**, **full Layer-2 multi-node aggregation**, **offline snapshots**, **`read_only` / `deny_paths` safety policies**, and `/btw` + cross-node slash-command fixes.
 
-[![Release](https://img.shields.io/github/v/release/GHSaiMo/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
+[![Release](https://img.shields.io/github/v/release/tuzkil/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)
 [![TestFlight](https://img.shields.io/badge/TestFlight-Public%20Beta-007AFF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/YM7f4aSK)
-[![Android](https://img.shields.io/badge/Android-APK%20Direct%20Install-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20NAS-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows-x86__64-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.2+-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Swift](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
+[![Android](https://img.shields.io/badge/Android-Official%20APK-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
+[![Linux](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-x86__64-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
-[![X](https://img.shields.io/badge/X-@MultigravityApp-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/MultigravityApp)
-[![Telegram](https://img.shields.io/badge/Telegram-@mgyapp-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/mgyapp)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
 <p align="center">
@@ -30,67 +22,90 @@
 </p>
 
 <p align="center">
-  🌐 <b>Website</b>: <a href="https://multigravity.app/">multigravity.app</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Download for iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Public Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Latest Release v1.3.0</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Group</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Sponsor</a>
+  📦 <b>Enhanced Releases</b>: <a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (`v1.3.0-hub.1`)</a> &nbsp;·&nbsp; 📖 <b>Full Guides</b>: <a href="docs/mgy-hub-tunnel_en.md">English</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; 🛠️ <b>Templates</b>: <a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; 🍎 <b>Official iOS App</b>: <a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; 🧬 <b>Upstream</b>: <a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
-
-> 🎉 **Multigravity for iOS is officially available on the Apple App Store!**  
-> No manual compilation or self-signing required. Download directly from the **[App Store](https://apps.apple.com/app/id6835508934)** (available in 174 countries and regions, including the US; features a zero-config built-in **offline Demo Mode**); or join the **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)** to preview bleeding-edge releases.
-
-https://github.com/user-attachments/assets/37360cde-3875-45bf-947e-7774e800094c
 
 ---
 
-## ⚡ Quick Start
+## 🚀 Why This Enhanced Edition? (vs Upstream Native `mgy hub`)
 
-### 1. Install Desktop / Server Gateway (`mgy`)
+| Capability | Upstream Native `mgy hub` (`v1.3.0+`) | This Enhanced Fork (`mgy-hub` Enhanced) |
+| :--- | :--- | :--- |
+| **Multi-Node Networking** | Same-LAN direct connections only | LAN direct + **Cross-Internet Reverse WSS/`yamux` Tunnel** (NAT/firewall traversal, zero port forwarding or VPN, roaming auto-reconnect) |
+| **Public Access Architecture** | Official E2EE relay subdomain | Full **own-domain Nginx / Caddy HTTPS reverse proxy** support, also compatible with `MGY_FORCE_E2EE=1` |
+| **Offline Experience** | Sleeping/offline hosts disappear | Preserves **`[Node·Offline]` session & project snapshots** + persistent `hub_routes.json` |
+| **Full Layer-2 Aggregation** | Chats, projects, search, files, approvals | **Also aggregates**: same-path disambiguation, multi-node terminals, automations, Sidecar UI, async clone tracking, hidden subagents |
+| **Safety & Tunnel Hardening** | LAN rate limiting | **Adds**: per-node `read_only`, `deny_paths`, `-readonly-default` / `-write-default`, per-IP rate limit, auth lockout, browser rejection, `node_token` anti-takeover |
+| **`/btw` & Cross-Node Slash Commands** | Cross-node slash commands may return `400` | **Fixed**: device-focus-aware & multi-node aggregated `/gateway/slash-commands`, `/btw` & `/workflow` system enum + attachments/`@` context, fail-closed routing |
 
-Supports **macOS (Apple Silicon / Intel)**, **Linux (x86_64 / NAS / Headless Servers)**, and **Windows (x86_64)** with native **English / 简体中文 / 日本語** installer & uninstaller output. Automatically probes local proxies and selects direct GitHub or accelerated mirrors based on locale and reachability:
+> See **[Full English Guide (`docs/mgy-hub-tunnel_en.md`)](docs/mgy-hub-tunnel_en.md)** and **[Deployment Templates (`deploy/`)](deploy/README.md)** for production setup.
 
-**Homebrew (macOS / Linux — recommended):**
+---
+
+## ⚡ Quick Start (Install Enhanced `mgy`)
+
+### 1. One-Line Install Desktop / Server Gateway (`mgy`)
+
+Supports **macOS (Apple Silicon / Intel / Universal)**, **Linux (amd64 / arm64 / NAS / VPS)**, and **Windows (x86_64)**. Automatically downloads pre-built binaries from **this fork's Releases** with **SHA-256** verification:
+
+**macOS / Linux / Windows (Git Bash):**
 ```bash
-brew install GHSaiMo/tap/mgy
-```
-
-**One-line script (macOS / Linux / Windows Git Bash):**
-```bash
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
 ```
-
-**Let your AI Agent install it (Antigravity / Claude Code / Cursor / Codex):**
-```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
-```
-<sub>Or load the bundled Agent Skill directly: [`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
 <details>
-<summary>🇨🇳 For users in Mainland China (Mirror acceleration)</summary>
+<summary>🇨🇳 Mainland China Mirror Acceleration / Build from Source</summary>
 
 ```bash
-# macOS / Linux / Git Bash
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+# macOS / Linux / Git Bash (China mirror)
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
 ```
 
 ```powershell
-# Windows PowerShell
-irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+# Windows PowerShell (China mirror)
+irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+```
+
+```bash
+# Or build from source (Go 1.26+):
+go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
 
-### 2. Install or Open the Mobile / Web Client
-- **iOS**: 🎉 Officially released on the Apple App Store! Install directly via **[App Store](https://apps.apple.com/app/id6835508934)** with one tap (native **English / 简体中文 / 繁體中文 / 日本語** UI), join the **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)**, or sideload `Multigravity-v1.3.0-unsigned.ipa` from [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (for building from source, see [iOS Local Build & Device Debugging Guide](docs/ios_build_guide_en.md)).
-- **Android**: Download `Multigravity-v1.3.0.apk` directly from [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (signed with our private release keystore with built-in SHA-256 verified in-app updates under **Settings → About → Version** and [Obtainium](https://github.com/ImranR98/Obtainium) tracking; existing `v1.2.7`–`v1.2.9` users upgrade in-place, while `v1.2.6` or earlier users need a one-time uninstall first).
-- **PC Desktop Web / Mobile PWA**: No app installation needed. Open your permanent dedicated subdomain (`https://<8hex>.multigravity.app`) shown in the `mgy` console to use the full **Desktop Workbench (non-PWA)** on PC or add the mobile PWA (`/?view=pwa`) to your Home Screen — fully E2EE and automatically tracking node switches without re-pairing.
+> <sub>💡 Looking for the original upstream edition? Visit [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile). To upgrade this enhanced edition later, re-run the install script above or download from [this repository's Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest).</sub>
 
-### 3. Launch & Scan QR Code to Pair
+### 2. Install the Official Mobile / Web Client (100% Compatible, Zero Changes)
+- **iOS**: Download the official **[Multigravity app on the App Store](https://apps.apple.com/app/id6835508934)** or join **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)**.
+- **Android**: Download the official signed `Multigravity-v1.3.0.apk` from upstream [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest).
+- **PC Desktop Web / Mobile PWA**: Embedded directly in the enhanced `mgy` binary — open your Hub domain or console URL in any browser.
+
+### 3. Launch & Connect
+
+**Option A: Public Multi-Node Hub + Reverse WSS Tunnel (Recommended)**
+```bash
+# 1) Start Headless Hub on your public VPS (behind Nginx/Caddy, see deploy/)
+export MGY_HUB_SECRET="$(openssl rand -hex 32)"
+mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery -name CloudHub
+
+# 2) Connect each Mac / Linux / Windows workstation over outbound WSS tunnel
+export MGY_HUB_SECRET="<same-secret-as-hub>"
+mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+
+# 3) Verify cluster status & display pairing QR code on Hub
+mgy hub status
+mgy pair
+```
+
+**Option B: Standalone Single-Host Mode (Identical to Upstream)**
 ```bash
 mgy
 ```
-When launched in the foreground, `mgy` automatically connects to the multi-region E2EE relay pool (**no `cloudflared` required**), displays your **permanent dedicated subdomain (`https://<8hex>.multigravity.app`)**, and prints a one-time pairing QR code for mobile scanning or PC browser pairing.
+Launches standalone `mgy` with automatic E2EE relay and QR code pairing; same-LAN 6-digit pair codes also work out of the box (see [docs/hub_guide_en.md](docs/hub_guide_en.md)).
 
 ---
 

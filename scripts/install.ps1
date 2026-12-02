@@ -1,7 +1,7 @@
 ﻿# Multigravity (mgy) Windows One-Line Installer (zh / en / ja)
 # Usage:
-#   irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
-#   $env:MGY_LANG="ja"; irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+#   $env:MGY_LANG="ja"; irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
 param(
     [string]$Lang = ""
 )
@@ -198,7 +198,7 @@ MULTIGRAVITY_TRUST_LAN=0
 }
 
 # 5. 下载预编译 Release 包 (多镜像容灾)
-$repo = if ($env:MULTIGRAVITY_REPO) { $env:MULTIGRAVITY_REPO } else { "GHSaiMo/antigravity-mobile" }
+$repo = if ($env:MULTIGRAVITY_REPO) { $env:MULTIGRAVITY_REPO } else { "tuzkil/antigravity-mobile" }
 $zipName = "multigravity-windows-$pkgArch.zip"
 
 # 自动探测本机系统代理 (Windows Internet Settings) 及常用代理端口 (Clash / Clash Verge Rev / v2rayN / NekoBox / Surge 等)
@@ -884,7 +884,7 @@ Write-Host (Get-Msg `
 Write-Host ""
 Write-Host (Get-Msg "📱 手机端使用:" "📱 Mobile app:" "📱 モバイルアプリ:") -ForegroundColor Yellow
 Write-Host "   • iOS (App Store): $appStoreUrl" -ForegroundColor White
-Write-Host "   • Android (APK):   https://github.com/$repo/releases/latest" -ForegroundColor White
+Write-Host "   • Android (APK):   https://github.com/GHSaiMo/antigravity-mobile/releases/latest" -ForegroundColor White
 Write-Host (Get-Msg `
     "   打开 App 扫描终端打印的二维码即可完成配对！" `
     "   Open the app and scan the QR code printed in your terminal to pair!" `

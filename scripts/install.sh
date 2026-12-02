@@ -5,12 +5,12 @@ set -euo pipefail
 # Multigravity (mgy) Cross-Platform One-Line Installer (zh / en / ja)
 # Supports: macOS (Apple Silicon / Intel), Linux (x86_64 / arm64), Windows (Git Bash / MSYS)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
-#   MGY_LANG=en curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash -s -- --lang ja
+#   curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+#   MGY_LANG=en curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash -s -- --lang ja
 # ==============================================================================
 
-REPO="${MULTIGRAVITY_REPO:-GHSaiMo/antigravity-mobile}"
+REPO="${MULTIGRAVITY_REPO:-tuzkil/antigravity-mobile}"
 INSTALL_DIR="${HOME}/.local/bin"
 CONF_DIR="${HOME}/.multigravity"
 APP_STORE_URL="https://apps.apple.com/app/id6835508934"
@@ -1142,9 +1142,9 @@ msg \
     "   • iOS (App Store): ${APP_STORE_URL}" \
     "   • iOS (App Store): ${APP_STORE_URL}"
 msg \
-    "   • Android (APK):   https://github.com/${REPO}/releases/latest" \
-    "   • Android (APK):   https://github.com/${REPO}/releases/latest" \
-    "   • Android (APK):   https://github.com/${REPO}/releases/latest"
+    "   • Android (APK):   https://github.com/GHSaiMo/antigravity-mobile/releases/latest" \
+    "   • Android (APK):   https://github.com/GHSaiMo/antigravity-mobile/releases/latest" \
+    "   • Android (APK):   https://github.com/GHSaiMo/antigravity-mobile/releases/latest"
 msg \
     "   打开 App 扫描终端打印的二维码即可完成配对！" \
     "   Open the app and scan the QR code printed in your terminal to pair!" \

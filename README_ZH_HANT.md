@@ -1,26 +1,20 @@
-# Multigravity 📱✨
+# Multigravity Hub Enhanced (`mgy-hub` 增強版) 📱✨
 
 <p align="center">
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <b>繁體中文</b> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
 </p>
 
-> **Google Antigravity AI Agent 的全端行動與遠端伴侶。**  
-> 隨時隨地，在 iPhone、iPhone Duo、iPad、Android 或手機瀏覽器上即時對話、審批決策、排程多代理工作流，並掌握上下文水位與額度消耗。  
-> 
-> *程式碼倉庫維持為 `antigravity-mobile`，產品對外正式品牌命名為 **Multigravity**，全域命令列工具為 **`mgy`**。*
+> **面向 Google Antigravity 的跨公網多機聚合中樞增強版（`mgy-hub` Enhanced Fork）。**  
+> 基於開源專案 [**GHSaiMo/antigravity-mobile (Multigravity / `mgy`)**](https://github.com/GHSaiMo/antigravity-mobile)（MIT License，`v1.3.0+` 基線 `c3ffb91b`）以**低侵入外掛架構**建構：在 100% 相容上游單機 `mgy` 與**未改動的官方 iOS App Store / Android / Web PWA 客戶端**的前提下，補齊**跨公網 WSS/`yamux` 反向隧道**、**多機全功能聚合**、**離線快照**、**節點唯讀／敏感目錄黑名單策略**以及 `/btw` 與跨機斜線指令修復。
 
-[![Release](https://img.shields.io/github/v/release/GHSaiMo/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
+[![Release](https://img.shields.io/github/v/release/tuzkil/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)
 [![TestFlight](https://img.shields.io/badge/TestFlight-Public%20Beta-007AFF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/YM7f4aSK)
-[![Android](https://img.shields.io/badge/Android-APK%20Direct%20Install-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20NAS-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows-x86__64-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.2+-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Swift](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
+[![Android](https://img.shields.io/badge/Android-Official%20APK-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
+[![Linux](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-x86__64-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/tuzkil/antigravity-mobile/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
-[![X](https://img.shields.io/badge/X-@MultigravityApp-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/MultigravityApp)
-[![Telegram](https://img.shields.io/badge/Telegram-@mgyapp-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/mgyapp)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
 <p align="center">
@@ -28,64 +22,60 @@
 </p>
 
 <p align="center">
-  🌐 <b>官網</b>：<a href="https://multigravity.app/">multigravity.app</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下載</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公開測試通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.0</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信用戶群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">贊助支持</a>
+  📦 <b>增強版下載</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (`v1.3.0-hub.1`)</a> &nbsp;·&nbsp; 📖 <b>完整部署手冊</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; 🛠️ <b>部署範本</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; 🍎 <b>官方 iOS 客戶端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; 🧬 <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
-
-> 🎉 **Multigravity（反重力智慧代理行動伴侶）iOS 版現已正式上架 Apple App Store！**  
-> 無須本機編譯或自簽，直接前往 **[App Store 下載 Multigravity](https://apps.apple.com/app/id6835508934)**（涵蓋台灣、香港、美國等 174 個國家／地區，完整支援台港道地**繁體中文**與零設定**離線展示模式**）；也可加入 **[TestFlight 公開測試](https://testflight.apple.com/join/YM7f4aSK)** 搶先體驗最新建置。
-
-https://github.com/user-attachments/assets/37360cde-3875-45bf-947e-7774e800094c
 
 ---
 
-## ⚡ 快速開始
+## ⚡ 快速開始（安裝增強版 `mgy`）
 
-### 1. 安裝桌面／伺服器閘道 (`mgy`)
+### 1. 一鍵安裝增強版桌面／伺服器閘道 (`mgy`)
 
-支援 **macOS (Apple Silicon / Intel)**、**Linux (x86_64 / ARM64 / NAS / 無頭伺服器)** 與 **Windows (x86_64)**，自動偵測本機代理並依網路環境切換 GitHub 直連或鏡像加速：
+支援 **macOS (Apple Silicon / Intel / Universal)**、**Linux (amd64 / arm64 / NAS / VPS)** 與 **Windows (x86_64)**，自動從**本倉庫 Releases** 下載增強版預編譯包並驗證 **SHA-256**：
 
-**Homebrew（macOS / Linux 推薦）：**
+**macOS / Linux / Windows (Git Bash)：**
 ```bash
-brew install GHSaiMo/tap/mgy
-```
-
-**一鍵安裝腳本（macOS / Linux / Windows Git Bash）：**
-```bash
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell)：**
 ```powershell
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
 ```
-
-**讓 AI Agent 幫你自動安裝（Antigravity / Claude Code / Cursor / Codex）：**
-```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
-```
-<sub>亦可直接使用倉庫內建 Skill：[`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
 <details>
-<summary>🇨🇳 中國大陸環境鏡像加速安裝</summary>
+<summary>🇨🇳 中國大陸環境鏡像加速安裝 / 原始碼編譯</summary>
 
 ```bash
 # macOS / Linux / Git Bash
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.sh | bash
 ```
 
 ```powershell
 # Windows PowerShell
-irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced/scripts/install.ps1 | iex
+```
+
+```bash
+# 原始碼編譯（需 Go 1.26+）
+go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
 
-### 2. 安裝或開啟行動端／網頁端
-- **iOS**：🎉 現已正式上架 Apple App Store，直接前往 **[App Store 下載 Multigravity](https://apps.apple.com/app/id6835508934)** 一鍵安裝（原生支援 **繁體中文 / 简体中文 / English / 日本語** 四語介面），也可加入 **[TestFlight 公開測試](https://testflight.apple.com/join/YM7f4aSK)**，或至 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 下載 `Multigravity-v1.3.0-unsigned.ipa` 自簽側載（自行編譯可參考 [iOS 本機建置與實機除錯指南](docs/ios_build_guide_zh_hant.md)）。
-- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下載安裝 `Multigravity-v1.3.0.apk`（採用獨立私有簽章並內建 SHA-256 校驗應用內檢查更新，支援「設定 → 關於 → 版本」一鍵覆蓋升級與 [Obtainium](https://github.com/ImranR98/Obtainium) 訂閱；僅 `v1.2.6` 及更早版本須先解除安裝舊版一次）。
-- **PC 網頁工作台／手機 PWA**：無須安裝 App，瀏覽器直接開啟終端機顯示的永久專屬子網域（`https://<8位ID>.multigravity.app`）即可於 PC 使用完整**桌面工作台（非 PWA）**或於手機加入主畫面（`/?view=pwa`），全程端對端加密且切節點免重新配對。
+> <sub>💡 如需安裝原作者原版閘道，請前往上游倉庫 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)。完整架構與多機反向隧道部署請見 [docs/mgy-hub-tunnel.md](docs/mgy-hub-tunnel.md) 與 [deploy/](deploy/README.md)。</sub>
 
-### 3. 啟動並掃描 QR Code 配對
+### 2. 安裝官方行動端／開啟網頁端（零改動 100% 相容）
+- **iOS**：直接前往 **[App Store 下載官方 Multigravity](https://apps.apple.com/app/id6835508934)** 或加入 **[TestFlight 公開測試](https://testflight.apple.com/join/YM7f4aSK)**。
+- **Android**：前往上游官方 [Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 下載簽章正式版 `Multigravity-v1.3.0.apk`。
+- **PC 網頁工作台／手機 PWA**：已內建於增強版 `mgy` 執行檔，直接以瀏覽器開啟即可使用。
+
+### 3. 啟動使用
 ```bash
+# 跨公網多機 Hub + 反向 WSS 隧道（詳見 docs/mgy-hub-tunnel.md）
+mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery -name CloudHub
+mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
+
+# 或單機快速啟動（與上游原版完全一致）
 mgy
 ```
 閘道於前景啟動後自動接入多地域 E2EE 中繼池（**免下載 `cloudflared`**），並於終端機顯示**永久專屬公網子網域（`https://<8位ID>.multigravity.app`）**與一次性配對 QR Code，手機掃碼或 PC 瀏覽器輸入配對碼即可秒連。
