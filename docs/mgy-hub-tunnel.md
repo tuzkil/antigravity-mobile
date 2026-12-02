@@ -1,4 +1,4 @@
-# Multigravity Hub 满血增强版完整使用与部署手册（反向隧道 + 多机全功能聚合）
+# Multigravity Hub 增强版完整使用与部署手册（反向隧道 + 多机全功能聚合）
 
 > 🌐 **简体中文** &nbsp;|&nbsp; [English Version](mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [开源旁支总览](../README_HUB.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](../deploy/README.md)
 

@@ -9,7 +9,7 @@
 > 
 > *代码仓库保持为 `antigravity-mobile`，产品对外正式品牌命名为 **Multigravity**，全局命令行工具为 **`mgy`**。*
 >
-> 🧩 **满血版 `mgy-hub` 增强旁支**：本仓库基于上游 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)（MIT）采用低侵入插件架构构建，补充跨公网 **WSS/`yamux` 反向隧道**、**多机全功能聚合**、**离线快照与节点权限策略**及 `/btw` / 跨机斜杠命令修复（零客户端改动兼容官方 App Store / Android / PWA）。详见 **[满血版总览 (`README_HUB.md`)](README_HUB.md)**、**[完整部署手册](docs/mgy-hub-tunnel.md)** 与 **[部署模板 (`deploy/`)](deploy/README.md)**。
+> 🧩 **`mgy-hub` 增强版旁支**：本仓库基于上游 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)（MIT）采用低侵入插件架构构建，补充跨公网 **WSS/`yamux` 反向隧道**、**多机全功能聚合**、**离线快照与节点权限策略**及 `/btw` / 跨机斜杠命令修复（零客户端改动兼容官方 App Store / Android / PWA）。详见 **[增强版总览 (`README_HUB.md`)](README_HUB.md)**、**[完整部署手册](docs/mgy-hub-tunnel.md)** 与 **[部署模板 (`deploy/`)](deploy/README.md)**。
 
 [![Release](https://img.shields.io/github/v/release/GHSaiMo/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)

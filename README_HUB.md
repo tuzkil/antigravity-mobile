@@ -1,4 +1,4 @@
-# Multigravity Hub Enhanced（满血版 `mgy-hub` 增强旁支）
+# Multigravity Hub Enhanced（`mgy-hub` 增强版）
 
 > 🌐 **简体中文** &nbsp;|&nbsp; [完整部署与运维手册 (ZH)](docs/mgy-hub-tunnel.md) &nbsp;|&nbsp; [Complete Guide (EN)](docs/mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](deploy/README.md) &nbsp;|&nbsp; [上游原版 README](README.md)
 
@@ -10,7 +10,7 @@
 
 ## ✨ 为什么需要本增强旁支？（与上游原生 `mgy hub` 对比）
 
-| 能力维度 | 上游原生 `mgy hub`（`v1.3.0+`） | 本满血增强旁支（`mgy-hub` Enhanced） |
+| 能力维度 | 上游原生 `mgy hub`（`v1.3.0+`） | 本增强版旁支（`mgy-hub` Enhanced） |
 | :--- | :--- | :--- |
 | **多机联网方式** | 仅限同一局域网直连 | 局域网直连 + **跨公网 WSS/`yamux` 反向隧道**（穿透 NAT，免开路由器端口、免 VPN，笔记本切 Wi-Fi/热点自动重连） |
 | **公网访问架构** | 默认依赖官方 E2EE 中继子域 | 完整支持 **自有域名 + 自建 HTTPS 反代**（Nginx / Caddy 等），完全自主可控，也兼容上游 `MGY_FORCE_E2EE=1` |
