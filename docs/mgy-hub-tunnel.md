@@ -1,6 +1,6 @@
 # Multigravity Hub 增强版完整使用与部署手册（反向隧道 + 多机全功能聚合）
 
-> 🌐 **简体中文** &nbsp;|&nbsp; [English Version](mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [开源旁支总览](../README_HUB.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](../deploy/README.md)
+> 🌐 **简体中文** &nbsp;|&nbsp; [English Version](mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [日本語](mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [开源旁支总览](../README_HUB.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](../deploy/README.md)
 
 本增强版直接基于上游 [**GHSaiMo/antigravity-mobile**](https://github.com/GHSaiMo/antigravity-mobile) `upstream/main`（`v1.3.0+` 基线 `c3ffb91b`）采用**高内聚、低侵入的插件化架构**构建：在不改变上游 `mgy` 单机模式、E2EE 中继、局域网 `mgy hub / mgy node` 6 位确认码热配对及任何既有单测的前提下，补充**跨公网 WSS/`yamux` 反向隧道**、**多机全功能聚合**、**节点只读/路径安全策略**、**离线快照与路由持久化**，并修复了多机场景下的 `/btw` 与跨机斜杠命令问题。
 

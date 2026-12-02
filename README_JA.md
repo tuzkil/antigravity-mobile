@@ -8,6 +8,8 @@
 > いつでもどこでも、iPhone・iPhone Duo・iPad・Android・モバイルブラウザからリアルタイム対話、承認・意思決定、マルチエージェントワークフローの実行、コンテキスト使用率やクォータ消費の監視までシームレスに行えます。  
 > 
 > *リポジトリ名は `antigravity-mobile`、公式プロダクト名は **Multigravity**、グローバル CLI ツール名は **`mgy`** です。*
+>
+> 🧩 **`mgy-hub` 拡張版フォーク**：上流 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)（MIT）をベースに低侵襲なプラグイン構造で拡張し、インターネット越しの **WSS/`yamux` 逆方向トンネル**・**マルチノード全機能集約**・**オフラインスナップショット＆安全ポリシー**・`/btw` およびノード横断スラッシュコマンド修正を追加しています（公式 App Store / Android / PWA クライアント無改造で 100% 互換）。詳細は **[日本語ガイド](docs/mgy-hub-tunnel_ja.md)**・**[概要 (ZH)](README_HUB.md)**・**[デプロイテンプレート (`deploy/`)](deploy/README.md)** をご覧ください。
 
 [![Release](https://img.shields.io/github/v/release/GHSaiMo/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)

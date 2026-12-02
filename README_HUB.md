@@ -1,6 +1,6 @@
 # Multigravity Hub Enhanced（`mgy-hub` 增强版）
 
-> 🌐 **简体中文** &nbsp;|&nbsp; [完整部署与运维手册 (ZH)](docs/mgy-hub-tunnel.md) &nbsp;|&nbsp; [Complete Guide (EN)](docs/mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](deploy/README.md) &nbsp;|&nbsp; [上游原版 README](README.md)
+> 🌐 **简体中文** &nbsp;|&nbsp; [完整部署与运维手册 (ZH)](docs/mgy-hub-tunnel.md) &nbsp;|&nbsp; [Complete Guide (EN)](docs/mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [日本語ガイド (JA)](docs/mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](deploy/README.md) &nbsp;|&nbsp; [上游原版 README](README.md)
 
 本项目是基于开源项目 [**GHSaiMo/antigravity-mobile (Multigravity / `mgy`)**](https://github.com/GHSaiMo/antigravity-mobile)（MIT License，`v1.3.0+` 基线）构建的 **多机聚合中枢增强旁支（Fork）**。
 
