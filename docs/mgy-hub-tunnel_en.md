@@ -1,6 +1,6 @@
 # Multigravity Hub Enhanced Guide (Reverse WSS Tunnel + Full Multi-Node Aggregation)
 
-> 🌐 [简体中文](mgy-hub-tunnel.md) &nbsp;|&nbsp; **English** &nbsp;|&nbsp; [日本語](mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [Fork Overview (ZH)](../README_HUB.md) &nbsp;|&nbsp; [Deploy Templates (`deploy/`)](../deploy/README.md)
+> [简体中文](mgy-hub-tunnel.md) &nbsp;|&nbsp; **English** &nbsp;|&nbsp; [日本語](mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [Fork Overview (ZH)](../README_HUB.md) &nbsp;|&nbsp; [Deploy Templates (`deploy/`)](../deploy/README.md)
 
 This enhanced fork is built directly on top of [**GHSaiMo/antigravity-mobile**](https://github.com/GHSaiMo/antigravity-mobile) (`upstream/main`, `v1.3.0+` baseline `c3ffb91b`, MIT License) using a **high-cohesion, low-intrusion plugin architecture**. It preserves 100% compatibility with upstream standalone `mgy`, LAN `mgy hub` / 6-char pair codes, E2EE relays, and **unmodified official iOS App Store / Android / Web PWA clients**, while adding:
 

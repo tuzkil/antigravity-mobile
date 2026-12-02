@@ -1,4 +1,4 @@
-# Multigravity Hub Enhanced (`mgy-hub` 增强版) 📱✨
+# Multigravity Hub Enhanced (`mgy-hub` 增强版)
 
 <p align="center">
   <b>简体中文</b> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
@@ -22,12 +22,12 @@
 </p>
 
 <p align="center">
-  📦 <b>增强版下载</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (`v1.3.0-hub.1`)</a> &nbsp;·&nbsp; 📖 <b>完整部署手册</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; 🛠️ <b>部署模板</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; 🍎 <b>官方 iOS 客户端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; 🧬 <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>增强版下载</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.1)</a> &nbsp;·&nbsp; <b>完整部署手册</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>部署模板</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>官方 iOS 客户端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
 
-## 💡 为什么要做这个增强版？（真实需求与网络架构）
+## 为什么要做这个增强版？（真实需求与网络架构）
 
 原版 **Multigravity (`mgy`)** 已经是非常出色的单机及局域网多机移动伴侣。但在真实的日常开发里，很多人的机器并不都在同一个局域网，也不想把中枢托管在第三方——这正是本增强版诞生的直接原因：
 
@@ -40,33 +40,33 @@
 ### 典型网络架构（本地软路由 / NAS / VPS 通用）
 
 ```text
-                    📱 手机 / iPad / 浏览器
+                     手机 / iPad / 浏览器
        （直接用官方 App Store / Android App / PWA，零改动）
                              │
               HTTPS / WSS（自有域名 + DDNS/反代，可选强制 E2EE）
                              ▼
-      🏠 家里本地软路由（或 NAS / 轻量 VPS · 24h 在线统一中枢）
+       家里本地软路由（或 NAS / 轻量 VPS · 24h 在线统一中枢）
          Nginx / Caddy HTTPS 反代 ──► mgy hub -headless
         · 唯一鉴权入口  · 局域网+公网混合聚合  · 离线快照  · 统一推送
            │                       │                       │
       局域网直连               出站 WSS/yamux          出站 WSS/yamux
   （同网段零延迟 / 6位码）  （免开端口 / 穿公司防火墙）  （切 Wi-Fi/热点自动重连）
            ▼                       ▼                       ▼
-   🖥️ 家里台式机 / 服务器      🏢 公司开发机            💻 随身笔记本
+    家里台式机 / 服务器       公司开发机             随身笔记本
      mgy / mgy node          mgy node -tunnel        mgy node -tunnel
    (休眠保留离线快照)         (可设 read_only /       (Wi-Fi / 5G 热点
                                deny_paths)             无缝自动重连)
 ```
 
 ### 什么时候推荐选本增强版？
-- ✅ **推荐用本增强版**：你有 **2 台及以上电脑且跨网络分布**（家里 + 公司 + 笔记本），手里有**本地软路由 / 家用 NAS / 轻量 VPS** 与自有域名，想搭建 **24 小时在线、数据自主可控的自托管多机中枢**，同时免端口映射、免 VPN，并希望拥有离线快照、只读/目录安全策略及多机 `/btw`・斜杠命令修复。
-- ✅ **直接用上游原版即可**：你只有 **1 台主力电脑**，或所有电脑都在**同一个局域网**内使用，直接安装原作者的 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) 即可享受官方一键托管体验。
+- **推荐用本增强版**：你有 **2 台及以上电脑且跨网络分布**（家里 + 公司 + 笔记本），手里有**本地软路由 / 家用 NAS / 轻量 VPS** 与自有域名，想搭建 **24 小时在线、数据自主可控的自托管多机中枢**，同时免端口映射、免 VPN，并希望拥有离线快照、只读/目录安全策略及多机 `/btw`・斜杠命令修复。
+- **直接用上游原版即可**：你只有 **1 台主力电脑**，或所有电脑都在**同一个局域网**内使用，直接安装原作者的 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) 即可享受官方一键托管体验。
 
-> 🤝 **欢迎反馈与交流**：本增强版最初是为了满足我自己的多机跨网使用需求而做的二次扩展。**个人水平与精力有限**，难免有考虑不周、遗漏边界或实现不够优雅的地方，非常欢迎各位大佬批评指正！如果你在使用中遇到任何 Bug、部署踩坑，或者有新的功能需求与改进建议，欢迎直接提 [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) 或发起 PR，一起把多机体验打磨得更好用。
+> **欢迎反馈与交流**：本增强版最初是为了满足我自己的多机跨网使用需求而做的二次扩展。**个人水平与精力有限**，难免有考虑不周、遗漏边界或实现不够优雅的地方，非常欢迎各位大佬批评指正！如果你在使用中遇到任何 Bug、部署踩坑，或者有新的功能需求与改进建议，欢迎直接提 [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) 或发起 PR，一起把多机体验打磨得更好用。
 
 ---
 
-## 🚀 增强版核心亮点（对比上游原生 `mgy hub`）
+## 增强版核心亮点（对比上游原生 `mgy hub`）
 
 | 能力维度 | 上游原生 `mgy hub`（`v1.3.0+`） | 本增强版（`mgy-hub` Enhanced） |
 | :--- | :--- | :--- |
@@ -81,7 +81,7 @@
 
 ---
 
-## ⚡ 极速开始（安装增强版 `mgy`）
+## 极速开始（安装增强版 `mgy`）
 
 ### 1. 一键安装增强版桌面 / 服务器网关 (`mgy`)
 
@@ -98,7 +98,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/tuzkil/antigravity-mobi
 ```
 
 <details>
-<summary>🌐 海外 / 已配置代理（GitHub 官方直连）或手动下载 / 源码编译</summary>
+<summary>海外 / 已配置代理（GitHub 官方直连）或手动下载 / 源码编译</summary>
 
 ```bash
 # macOS / Linux / Git Bash（GitHub 直连）
@@ -117,7 +117,7 @@ go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
 
-> <sub>💡 如需安装原作者原版网关，请前往上游仓库 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)。本增强版后续升级重新运行上述一键脚本或从本仓库 [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) 下载覆盖即可。</sub>
+><sub>如需安装原作者原版网关，请前往上游仓库 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile)。本增强版后续升级重新运行上述一键脚本或从本仓库 [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) 下载覆盖即可。</sub>
 
 ### 2. 安装官方手机端 / 打开网页端（零改动 100% 兼容）
 
@@ -149,7 +149,7 @@ mgy
 ```
 单机启动后自动接入 E2EE 中继并打印配对二维码；需要同一局域网 6 位确认码热配对同样开箱即用（详见 [docs/hub_guide.md](docs/hub_guide.md)）。
 
-### 4. ⚠️ 从原作者原版切换到本增强版（风险提示与操作说明）
+### 4. 从原作者原版切换到本增强版（风险提示与操作说明）
 
 > [!WARNING]
 > **切换前风险提示（请先阅读）：**
@@ -198,10 +198,10 @@ mgy
    mgy version        # 应显示 1.3.0-hub.1 等带 -hub. 的版本号
    mgy update help    # 确认 MULTIGRAVITY_REPO 默认值为 tuzkil/antigravity-mobile
    ```
-   <sub>💡 若刚切换完仍看到旧版缓存提示，删除 `~/.multigravity/update_check.json` 或执行 `mgy update -check` 刷新即可。</sub>
+   <sub>若刚切换完仍看到旧版缓存提示，删除 `~/.multigravity/update_check.json` 或执行 `mgy update -check` 刷新即可。</sub>
 
 <details>
-<summary>↩️ 如何随时无损切回原作者原版？</summary>
+<summary>如何随时无损切回原作者原版？</summary>
 
 ```bash
 # macOS / Linux：一键切回上游官方最新正式版（保留现有配对数据；增强版专属反向隧道参数原版会自动忽略）

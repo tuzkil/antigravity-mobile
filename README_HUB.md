@@ -1,6 +1,6 @@
 # Multigravity Hub Enhanced（`mgy-hub` 增强版）
 
-> 🌐 **简体中文** &nbsp;|&nbsp; [完整部署与运维手册 (ZH)](docs/mgy-hub-tunnel.md) &nbsp;|&nbsp; [Complete Guide (EN)](docs/mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [日本語ガイド (JA)](docs/mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](deploy/README.md) &nbsp;|&nbsp; [项目主页 README](README.md)
+> **简体中文** &nbsp;|&nbsp; [完整部署与运维手册 (ZH)](docs/mgy-hub-tunnel.md) &nbsp;|&nbsp; [Complete Guide (EN)](docs/mgy-hub-tunnel_en.md) &nbsp;|&nbsp; [日本語ガイド (JA)](docs/mgy-hub-tunnel_ja.md) &nbsp;|&nbsp; [部署模板 (`deploy/`)](deploy/README.md) &nbsp;|&nbsp; [项目主页 README](README.md)
 
 本项目是基于开源项目 [**GHSaiMo/antigravity-mobile (Multigravity / `mgy`)**](https://github.com/GHSaiMo/antigravity-mobile)（MIT License，`v1.3.0+` 基线）构建的 **多机聚合中枢增强旁支（Fork）**。
 
@@ -8,7 +8,7 @@
 
 ---
 
-## ✨ 为什么需要本增强旁支？（与上游原生 `mgy hub` 对比）
+## 为什么需要本增强旁支？（与上游原生 `mgy hub` 对比）
 
 | 能力维度 | 上游原生 `mgy hub`（`v1.3.0+`） | 本增强版旁支（`mgy-hub` Enhanced） |
 | :--- | :--- | :--- |
@@ -24,7 +24,7 @@
 
 ---
 
-## 🏗️ 典型部署拓扑
+## 典型部署拓扑
 
 ```text
 [未改动的 iOS App Store / Android App / 手机浏览器 PWA]
@@ -41,7 +41,7 @@
 
 ---
 
-## ⚡ 5 分钟极速开始
+## 5 分钟极速开始
 
 > 详细配置、Docker / systemd / macOS `launchd`、节点策略与排错指南请直接查看 **[docs/mgy-hub-tunnel.md](docs/mgy-hub-tunnel.md)**（English: **[docs/mgy-hub-tunnel_en.md](docs/mgy-hub-tunnel_en.md)**）。
 
@@ -122,7 +122,7 @@ export MGY_HUB_SECRET="<与 Hub 完全一致的集群密钥>"
 
 ---
 
-## 📚 文档与模板索引
+## 文档与模板索引
 
 | 路径 | 说明 |
 | :--- | :--- |
@@ -135,7 +135,7 @@ export MGY_HUB_SECRET="<与 Hub 完全一致的集群密钥>"
 
 ---
 
-## 🔄 如何持续跟进上游 `mgy` 新版本
+## 如何持续跟进上游 `mgy` 新版本
 
 本旁支将约 95% 的增强代码隔离在独立文件中（`internal/hub/tunnel.go`、`internal/hub/extensions.go`、`internal/hub/e2e/` 等），跟进上游非常简单：
 
@@ -148,7 +148,7 @@ go test -race ./...
 
 ---
 
-## 🙏 致谢与开源协议
+## 致谢与开源协议
 
 - 衷心感谢原作者 [**@GHSaiMo**](https://github.com/GHSaiMo) 开源 [**Multigravity (`antigravity-mobile`)**](https://github.com/GHSaiMo/antigravity-mobile) 这一优秀项目。
 - 本旁支延续上游 [**MIT License**](LICENSE)，可自由使用、修改与二次分发；所有示例代码与部署配置均已彻底脱敏，不含任何个人密钥、域名或私有数据。

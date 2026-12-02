@@ -1,4 +1,4 @@
-# Multigravity Hub Enhanced (`mgy-hub` 拡張版) 📱✨
+# Multigravity Hub Enhanced (`mgy-hub` 拡張版)
 
 <p align="center">
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <b>日本語</b>
@@ -22,12 +22,12 @@
 </p>
 
 <p align="center">
-  📦 <b>拡張版リリース</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (`v1.3.0-hub.1`)</a> &nbsp;·&nbsp; 📖 <b>詳細ガイド</b>：<a href="docs/mgy-hub-tunnel_ja.md">日本語</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> &nbsp;·&nbsp; 🛠️ <b>テンプレート</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; 🍎 <b>公式 iOS アプリ</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; 🧬 <b>上流リポジトリ</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>拡張版リリース</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.1)</a> &nbsp;·&nbsp; <b>詳細ガイド</b>：<a href="docs/mgy-hub-tunnel_ja.md">日本語</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> &nbsp;·&nbsp; <b>テンプレート</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>公式 iOS アプリ</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上流リポジトリ</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
 
-## 💡 この拡張版をおすすめする理由（実運用の課題とネットワーク構成）
+## この拡張版をおすすめする理由（実運用の課題とネットワーク構成）
 
 上流の **Multigravity (`mgy`)** は単体 PC および同一 LAN 環境においてすでに非常に優秀です。一方で、日常的に複数ネットワークをまたいで複数台の開発機を使い分ける現場では、次のような課題がありました。
 
@@ -40,32 +40,32 @@
 ### 典型的なネットワーク構成（自宅ソフトルーター / NAS / VPS 共通）
 
 ```text
-                   📱 スマホ / iPad / ブラウザ
+                    スマホ / iPad / ブラウザ
           （公式 App Store / Android アプリ / PWA 無改造）
                               │
          HTTPS / WSS（独自ドメイン＋DDNS/反代、任意で強制 E2EE）
                               ▼
-     🏠 自宅ソフトルーター（または NAS / 軽量 VPS・24h 常時稼働 Hub）
+      自宅ソフトルーター（または NAS / 軽量 VPS・24h 常時稼働 Hub）
         Nginx / Caddy HTTPS 反代 ──► mgy hub -headless
       ・統合認証入口 ・LAN+WAN 混合集約 ・オフラインスナップショット ・通知集約
           │                       │                       │
        LAN 直結               外向き WSS/yamux         外向き WSS/yamux
   （同一セグメント / 6桁コード） （ポート開放不要 / FW通過）  （回線切替時自動再接続）
           ▼                       ▼                       ▼
-  🖥️ 自宅デスクトップ / サーバー  🏢 会社の開発機           💻 持ち運びノート PC
+   自宅デスクトップ / サーバー   会社の開発機            持ち運びノート PC
       mgy / mgy node           mgy node -tunnel         mgy node -tunnel
    (スリープ時も履歴閲覧可)     (read_only / deny_paths)  (Wi-Fi/5G 無縫再接続)
 ```
 
 ### 本拡張版が向いているケース
-- ✅ **本拡張版がおすすめ**：**2 台以上の PC を異なるネットワークで併用**しており（自宅＋会社＋持ち運びノート）、**自宅ソフトルーター / NAS / 軽量 VPS** と独自ドメインで **24 時間稼働のセルフホスト統合ハブ** を組みたい方、ポート開放や VPN なしで NAT 越えしたい方、オフラインスナップショット・読み取り専用/パス制限・ノード横断 `/btw` 修正を活用したい方。
-- ✅ **上流オリジナル版で十分**：**メイン PC 1 台のみ**、または全マシンが**同一 LAN 内**で完結している場合は、原作者の [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) をそのままご利用ください。
+- **本拡張版がおすすめ**：**2 台以上の PC を異なるネットワークで併用**しており（自宅＋会社＋持ち運びノート）、**自宅ソフトルーター / NAS / 軽量 VPS** と独自ドメインで **24 時間稼働のセルフホスト統合ハブ** を組みたい方、ポート開放や VPN なしで NAT 越えしたい方、オフラインスナップショット・読み取り専用/パス制限・ノード横断 `/btw` 修正を活用したい方。
+- **上流オリジナル版で十分**：**メイン PC 1 台のみ**、または全マシンが**同一 LAN 内**で完結している場合は、原作者の [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) をそのままご利用ください。
 
-> 🤝 **バグ報告・機能要望・ご指摘大歓迎**：この拡張版はもともと自身のマルチマシン・ネットワーク横断運用のニーズを満たすために作り始めたものです。**個人の力量や時間にも限りがあるため**、至らない点や改善の余地が多々あるかと思います。不具合やデプロイ時のつまずき、欲しい機能・改善アイデア、コードへのご指摘などがありましたら、ぜひ気軽に [**GitHub Issues**](https://github.com/tuzkil/antigravity-mobile/issues) や PR をお寄せください！
+> **バグ報告・機能要望・ご指摘大歓迎**：この拡張版はもともと自身のマルチマシン・ネットワーク横断運用のニーズを満たすために作り始めたものです。**個人の力量や時間にも限りがあるため**、至らない点や改善の余地が多々あるかと思います。不具合やデプロイ時のつまずき、欲しい機能・改善アイデア、コードへのご指摘などがありましたら、ぜひ気軽に [**GitHub Issues**](https://github.com/tuzkil/antigravity-mobile/issues) や PR をお寄せください！
 
 ---
 
-## 🚀 拡張版の主な追加機能（上流ネイティブ `mgy hub` との比較）
+## 拡張版の主な追加機能（上流ネイティブ `mgy hub` との比較）
 
 | 機能領域 | 上流ネイティブ `mgy hub`（`v1.3.0+`） | 本拡張版（`mgy-hub` Enhanced） |
 | :--- | :--- | :--- |
@@ -80,7 +80,7 @@
 
 ---
 
-## ⚡ クイックスタート（拡張版 `mgy` のインストール）
+## クイックスタート（拡張版 `mgy` のインストール）
 
 ### 1. ワンライナーで拡張版ゲートウェイ (`mgy`) をインストール
 
@@ -97,7 +97,7 @@ irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced
 ```
 
 <details>
-<summary>🇨🇳 中国本土ミラー経由 / ソースからのビルド</summary>
+<summary>中国本土ミラー経由 / ソースからのビルド</summary>
 
 ```bash
 # macOS / Linux / Git Bash（ミラー経由）
@@ -115,7 +115,7 @@ go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
 
-> <sub>💡 上流オリジナル版をご利用の場合は [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) をご覧ください。本拡張版のアップデート時は上記スクリプトを再実行するか、本リポジトリの [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) から最新版を取得してください。</sub>
+><sub>上流オリジナル版をご利用の場合は [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) をご覧ください。本拡張版のアップデート時は上記スクリプトを再実行するか、本リポジトリの [Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest) から最新版を取得してください。</sub>
 
 ### 2. 公式モバイル／Web クライアントを利用（無改造 100% 互換）
 - **iOS**：**[App Store から公式 Multigravity をダウンロード](https://apps.apple.com/app/id6835508934)**（日本語ネイティブ対応）または **[TestFlight パブリックベータ](https://testflight.apple.com/join/YM7f4aSK)**。
@@ -145,7 +145,7 @@ mgy
 ```
 単体起動時は E2EE リレー経由で自動接続し QR コードを表示します。同一 LAN 内の 6 桁確認コード接続もそのまま利用できます（[docs/hub_guide_ja.md](docs/hub_guide_ja.md)）。
 
-### 4. ⚠️ 上流オリジナル版からの切り替え（リスク注意事項・手順）
+### 4. 上流オリジナル版からの切り替え（リスク注意事項・手順）
 
 > [!WARNING]
 > **切り替え前に必ずご確認ください：**
@@ -194,10 +194,10 @@ mgy
    mgy version        # 1.3.0-hub.1 のように -hub. 付きバージョンが表示されること
    mgy update help    # MULTIGRAVITY_REPO の既定値が tuzkil/antigravity-mobile であること
    ```
-   <sub>💡 切替直後に古い更新キャッシュ通知が残る場合は `~/.multigravity/update_check.json` を削除するか `mgy update -check` を実行してください。</sub>
+   <sub>切替直後に古い更新キャッシュ通知が残る場合は `~/.multigravity/update_check.json` を削除するか `mgy update -check` を実行してください。</sub>
 
 <details>
-<summary>↩️ いつでも上流オリジナル版へ戻す方法</summary>
+<summary>いつでも上流オリジナル版へ戻す方法</summary>
 
 ```bash
 # macOS / Linux（既存ペアリング情報を保持したまま上流最新安定版へ戻せます）

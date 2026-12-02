@@ -1,4 +1,4 @@
-# Multigravity Hub Enhanced (`mgy-hub` Enhanced) 📱✨
+# Multigravity Hub Enhanced (`mgy-hub` Enhanced)
 
 <p align="center">
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <b>English</b> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
@@ -22,12 +22,12 @@
 </p>
 
 <p align="center">
-  📦 <b>Enhanced Releases</b>: <a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (`v1.3.0-hub.1`)</a> &nbsp;·&nbsp; 📖 <b>Full Guides</b>: <a href="docs/mgy-hub-tunnel_en.md">English</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; 🛠️ <b>Templates</b>: <a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; 🍎 <b>Official iOS App</b>: <a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; 🧬 <b>Upstream</b>: <a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>Enhanced Releases</b>: <a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.1)</a> &nbsp;·&nbsp; <b>Full Guides</b>: <a href="docs/mgy-hub-tunnel_en.md">English</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>Templates</b>: <a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>Official iOS App</b>: <a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>Upstream</b>: <a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
 
-## 💡 Why Build This Enhanced Fork? (Real-World Setup & Network Architecture)
+## Why Build This Enhanced Fork? (Real-World Setup & Network Architecture)
 
 Upstream **Multigravity (`mgy`)** is already a fantastic single-host and same-LAN companion. In everyday multi-machine workflows, however, development hosts rarely sit inside a single LAN — which is why this enhanced fork exists:
 
@@ -40,32 +40,32 @@ Upstream **Multigravity (`mgy`)** is already a fantastic single-host and same-LA
 ### Typical Network Architecture (Home Soft Router / NAS / VPS)
 
 ```text
-                   📱 Phone / iPad / Browser
+                    Phone / iPad / Browser
      (Unmodified Official App Store / Android App / PWA)
                               │
            HTTPS / WSS (Own Domain + DDNS/Proxy, optional E2EE)
                               ▼
-    🏠 Home Soft Router (or NAS / Lightweight VPS · 24/7 Hub)
+     Home Soft Router (or NAS / Lightweight VPS · 24/7 Hub)
         Nginx / Caddy HTTPS Proxy ──► mgy hub -headless
      · Single Auth Entry · LAN + WAN Hybrid · Snapshots · Push
           │                       │                       │
      Direct LAN             Outbound WSS/yamux      Outbound WSS/yamux
   (0-hop / 6-char code)   (Zero Ports / Firewall)  (Wi-Fi/5G Auto-Reconnect)
           ▼                       ▼                       ▼
-  🖥️ Home Desktop / Server    🏢 Office Workstation     💻 Roaming Laptop
+   Home Desktop / Server     Office Workstation      Roaming Laptop
      mgy / mgy node            mgy node -tunnel         mgy node -tunnel
   (Offline snapshots kept)    (read_only / deny_paths) (Seamless roaming)
 ```
 
 ### Which Edition Should You Choose?
-- ✅ **Choose this Enhanced Edition** if you use **2+ machines across different networks** (home + office + laptop), run a **home soft router / NAS / VPS** with your own domain for a self-hosted 24/7 Hub, want zero port-forwarding / zero VPN NAT traversal, or need offline snapshots, `read_only` / `deny_paths` policies, and cross-node `/btw` + slash-command fixes.
-- ✅ **Use Upstream Original** if you only use **1 main computer** or keep all machines inside the **same LAN** — install directly from [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile).
+- **Choose this Enhanced Edition** if you use **2+ machines across different networks** (home + office + laptop), run a **home soft router / NAS / VPS** with your own domain for a self-hosted 24/7 Hub, want zero port-forwarding / zero VPN NAT traversal, or need offline snapshots, `read_only` / `deny_paths` policies, and cross-node `/btw` + slash-command fixes.
+- **Use Upstream Original** if you only use **1 main computer** or keep all machines inside the **same LAN** — install directly from [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile).
 
-> 🤝 **Bug Reports, Feature Requests & Feedback Welcome**: This fork started out to scratch my own itch for cross-network multi-machine development. **My time and skills are limited**, so there are bound to be rough edges or room for improvement — constructive feedback and corrections are always warmly welcome! If you run into any bugs, hit a deployment snag, or have feature ideas, please feel free to open a [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) or submit a PR.
+> **Bug Reports, Feature Requests & Feedback Welcome**: This fork started out to scratch my own itch for cross-network multi-machine development. **My time and skills are limited**, so there are bound to be rough edges or room for improvement — constructive feedback and corrections are always warmly welcome! If you run into any bugs, hit a deployment snag, or have feature ideas, please feel free to open a [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) or submit a PR.
 
 ---
 
-## 🚀 Why This Enhanced Edition? (vs Upstream Native `mgy hub`)
+## Why This Enhanced Edition? (vs Upstream Native `mgy hub`)
 
 | Capability | Upstream Native `mgy hub` (`v1.3.0+`) | This Enhanced Fork (`mgy-hub` Enhanced) |
 | :--- | :--- | :--- |
@@ -80,7 +80,7 @@ Upstream **Multigravity (`mgy`)** is already a fantastic single-host and same-LA
 
 ---
 
-## ⚡ Quick Start (Install Enhanced `mgy`)
+## Quick Start (Install Enhanced `mgy`)
 
 ### 1. One-Line Install Desktop / Server Gateway (`mgy`)
 
@@ -97,7 +97,7 @@ irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/mgy-hub-enhanced
 ```
 
 <details>
-<summary>🇨🇳 Mainland China Mirror Acceleration / Build from Source</summary>
+<summary>Mainland China Mirror Acceleration / Build from Source</summary>
 
 ```bash
 # macOS / Linux / Git Bash (China mirror)
@@ -115,7 +115,7 @@ go build -o ./bin/mgy ./cmd/gateway
 ```
 </details>
 
-> <sub>💡 Looking for the original upstream edition? Visit [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile). To upgrade this enhanced edition later, re-run the install script above or download from [this repository's Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest).</sub>
+><sub>Looking for the original upstream edition? Visit [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile). To upgrade this enhanced edition later, re-run the install script above or download from [this repository's Releases](https://github.com/tuzkil/antigravity-mobile/releases/latest).</sub>
 
 ### 2. Install the Official Mobile / Web Client (100% Compatible, Zero Changes)
 - **iOS**: Download the official **[Multigravity app on the App Store](https://apps.apple.com/app/id6835508934)** or join **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)**.
@@ -145,7 +145,7 @@ mgy
 ```
 Launches standalone `mgy` with automatic E2EE relay and QR code pairing; same-LAN 6-digit pair codes also work out of the box (see [docs/hub_guide_en.md](docs/hub_guide_en.md)).
 
-### 4. ⚠️ Migrating from Upstream Original `mgy` (Risks & Instructions)
+### 4. Migrating from Upstream Original `mgy` (Risks & Instructions)
 
 > [!WARNING]
 > **Please read before switching from upstream:**
@@ -194,10 +194,10 @@ Launches standalone `mgy` with automatic E2EE relay and QR code pairing; same-LA
    mgy version        # Expected: 1.3.0-hub.1 (with -hub. suffix)
    mgy update help    # Confirm MULTIGRAVITY_REPO defaults to tuzkil/antigravity-mobile
    ```
-   <sub>💡 If a stale upstream update notice appears right after switching, remove `~/.multigravity/update_check.json` or run `mgy update -check`.</sub>
+   <sub>If a stale upstream update notice appears right after switching, remove `~/.multigravity/update_check.json` or run `mgy update -check`.</sub>
 
 <details>
-<summary>↩️ How to roll back to Upstream Original at any time</summary>
+<summary>How to roll back to Upstream Original at any time</summary>
 
 ```bash
 # macOS / Linux (preserves paired devices; enhanced-only tunnel flags are ignored by upstream)

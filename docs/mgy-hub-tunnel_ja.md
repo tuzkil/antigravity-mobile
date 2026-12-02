@@ -1,6 +1,6 @@
 # Multigravity Hub 拡張版ガイド（逆方向 WSS トンネル ＋ マルチノード集約）
 
-> 🌐 [简体中文](mgy-hub-tunnel.md) &nbsp;|&nbsp; [English](mgy-hub-tunnel_en.md) &nbsp;|&nbsp; **日本語** &nbsp;|&nbsp; [拡張版概要 (ZH)](../README_HUB.md) &nbsp;|&nbsp; [デプロイテンプレート (`deploy/`)](../deploy/README.md)
+> [简体中文](mgy-hub-tunnel.md) &nbsp;|&nbsp; [English](mgy-hub-tunnel_en.md) &nbsp;|&nbsp; **日本語** &nbsp;|&nbsp; [拡張版概要 (ZH)](../README_HUB.md) &nbsp;|&nbsp; [デプロイテンプレート (`deploy/`)](../deploy/README.md)
 
 この拡張版フォークは、上流オープンソースプロジェクト [**GHSaiMo/antigravity-mobile**](https://github.com/GHSaiMo/antigravity-mobile)（`upstream/main`、`v1.3.0+` ベースライン `c3ffb91b`、MIT License）の上に、**高凝集・低侵襲なプラグイン構造**で構築されています。上流の単体 `mgy` モード、LAN 内 `mgy hub` ＋ 6 桁確認コード接続、E2EE リレー、そして**未改変の公式 iOS App Store / Android / Web PWA クライアントとの 100% 互換性**を保ったまま、以下の拡張機能を提供します。
 
