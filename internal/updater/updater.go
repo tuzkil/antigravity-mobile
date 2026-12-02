@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	DefaultRepo          = "GHSaiMo/antigravity-mobile"
+	DefaultRepo          = "tuzkil/antigravity-mobile"
 	DefaultGitHubBaseURL = "https://github.com"
 	DefaultAPIBaseURL    = "https://api.github.com"
 

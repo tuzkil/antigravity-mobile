@@ -22,7 +22,7 @@ import (
 
 const (
 	updateStarHintCooldown = 30 * 24 * time.Hour
-	updateStarRepoURL      = "https://github.com/GHSaiMo/antigravity-mobile"
+	updateStarRepoURL      = "https://github.com/tuzkil/antigravity-mobile"
 	firstPairTelegramURL   = "https://t.me/mgyapp"
 	firstPairWeChatURL     = "https://multigravity.app/wechat"
 	cliHintsStateFilename  = "cli_hints.json"
