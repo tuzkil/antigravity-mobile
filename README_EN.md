@@ -61,7 +61,10 @@ Upstream **Multigravity (`mgy`)** is already a fantastic single-host and same-LA
 - **Choose this Enhanced Edition** if you use **2+ machines across different networks** (home + office + laptop), run a **home soft router / NAS / VPS** with your own domain for a self-hosted 24/7 Hub, want zero port-forwarding / zero VPN NAT traversal, or need offline snapshots, `read_only` / `deny_paths` policies, and cross-node `/btw` + slash-command fixes.
 - **Use Upstream Original** if you only use **1 main computer** or keep all machines inside the **same LAN** — install directly from [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile).
 
-> **Bug Reports, Feature Requests & Feedback Welcome**: This fork started out to scratch my own itch for cross-network multi-machine development. **My time and skills are limited**, so there are bound to be rough edges or room for improvement — constructive feedback and corrections are always warmly welcome! If you run into any bugs, hit a deployment snag, or have feature ideas, please feel free to open a [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) or submit a PR.
+> [!NOTE]
+> **Tested Environments & Platform Coverage (Use with Caution)**: My personal daily setup is all **Apple devices (macOS workstations + official iOS / iPadOS client)** with **`mgy-hub` deployed on Linux (home soft router)**. So far, this enhanced fork has only been thoroughly adapted and real-world tested on the **Linux `mgy hub` + macOS node + iOS/iPadOS client** combination. While pre-built binaries are provided for all platforms, **Windows**, **Linux as a primary development workstation (running Antigravity node)**, and **Android** have **not been fully tested on real devices yet**. Please proceed with caution (and back up configs) on those platforms — community testing and feedback are very welcome!
+
+**Bug Reports, Feature Requests & Feedback Welcome**: This fork started out to scratch my own itch for cross-network multi-machine development. **My time and skills are limited**, so there are bound to be rough edges or room for improvement — constructive feedback and corrections are always warmly welcome! If you run into any bugs, hit a deployment snag, or have feature ideas, please feel free to open a [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) or submit a PR.
 
 ---
 
@@ -153,6 +156,7 @@ Launches standalone `mgy` with automatic E2EE relay and QR code pairing; same-LA
 > 2. **Self-Update Source Changes**: After switching, `mgy update` and the mobile app's in-app gateway updater will pull from **`tuzkil/antigravity-mobile`** instead of upstream. Upstream releases will arrive here only after rebase + test verification.
 > 3. **Homebrew / WinGet Overwrite Risk**: If you originally installed upstream via `brew install GHSaiMo/tap/mgy` or `winget install GHSaiMo.Multigravity`, **uninstall the package-manager copy first** — otherwise a future `brew upgrade` / `winget upgrade` will silently overwrite this enhanced edition back to upstream.
 > 4. **Public Reverse-Proxy Hygiene**: When enabling cross-internet reverse WSS tunnels, always use a 32+ byte random `MGY_HUB_SECRET`, `MULTIGRAVITY_DISABLE_QUERY_TOKEN=1`, valid TLS certificates (never `-insecure` in production), and preferably `MGY_FORCE_E2EE=1`.
+> 5. **Platform Test Coverage**: Real-world testing so far only covers **Linux `mgy-hub` + macOS workstation nodes + iOS/iPadOS client**. Windows, Linux desktop workstations, and Android have not been fully tested yet — please back up and test carefully.
 
 **Lossless Migration Steps (100% compatible with existing `~/.multigravity/` configs and paired phones — no re-pairing needed):**
 

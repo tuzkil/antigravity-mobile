@@ -62,7 +62,10 @@
 - **推荐用本增强版**：你有 **2 台及以上电脑且跨网络分布**（家里 + 公司 + 笔记本），手里有**本地软路由 / 家用 NAS / 轻量 VPS** 与自有域名，想搭建 **24 小时在线、数据自主可控的自托管多机中枢**，同时免端口映射、免 VPN，并希望拥有离线快照、只读/目录安全策略及多机 `/btw`・斜杠命令修复。
 - **直接用上游原版即可**：你只有 **1 台主力电脑**，或所有电脑都在**同一个局域网**内使用，直接安装原作者的 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) 即可享受官方一键托管体验。
 
-> **欢迎反馈与交流**：本增强版最初是为了满足我自己的多机跨网使用需求而做的二次扩展。**个人水平与精力有限**，难免有考虑不周、遗漏边界或实现不够优雅的地方，非常欢迎各位大佬批评指正！如果你在使用中遇到任何 Bug、部署踩坑，或者有新的功能需求与改进建议，欢迎直接提 [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) 或发起 PR，一起把多机体验打磨得更好用。
+> [!NOTE]
+> **已测环境与平台适配说明（请谨慎评估）**：作者本人的日常设备均为 **Apple 全家桶（macOS 开发机 + iOS / iPadOS 官方客户端）**，并将 **`mgy-hub` 部署在 Linux 环境（本地软路由）** 中运行。目前本增强版仅针对 **「Linux 端 `mgy hub` + macOS 开发机节点 + iOS/iPadOS 客户端」** 这一组合进行了完整的日常适配与实测。虽然提供了全平台预编译包，但 **Windows**、**将 Linux 作为主力开发机（运行 Antigravity 节点）** 以及 **Android 端** 均**尚未经过完整实机测试**，在这些平台使用前请务必谨慎并做好备份，也非常欢迎社区朋友实测并提交反馈！
+
+**欢迎反馈与交流**：本增强版最初是为了满足我自己的多机跨网使用需求而做的二次扩展。**个人水平与精力有限**，难免有考虑不周、遗漏边界或实现不够优雅的地方，非常欢迎各位大佬批评指正！如果你在使用中遇到任何 Bug、部署踩坑，或者有新的功能需求与改进建议，欢迎直接提 [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) 或发起 PR，一起把多机体验打磨得更好用。
 
 ---
 
@@ -157,6 +160,7 @@ mgy
 > 2. **自动更新源变更**：切换后，内置 `mgy update` 与手机 App「一键更新网关」将默认改从 **`tuzkil/antigravity-mobile`** 拉取更新，不再跟随原作者第一时间同步发版（需待本分支合并测试后发布对应新版）。
 > 3. **Homebrew / WinGet 覆盖风险**：若你此前通过 `brew install GHSaiMo/tap/mgy` 或 `winget install GHSaiMo.Multigravity` 安装过原版，**务必先卸载包管理器中的原版**，否则下次执行 `brew upgrade` / `winget upgrade` 会悄悄把增强版覆盖回原版。
 > 4. **公网反代安全边界**：若启用跨公网反向 WSS 隧道，请务必配置 ≥32 字节强随机 `MGY_HUB_SECRET`、开启 `MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` 与正式 TLS 证书（生产环境严禁 `-insecure`），并建议开启 `MGY_FORCE_E2EE=1`。
+> 5. **平台实测范围**：目前仅在「Linux 部署 `mgy-hub` + macOS 工作站节点 + iOS/iPadOS 客户端」组合下完成充分实测；Windows、Linux 主力开发机及 Android 端均未经过完整实机测试，切换前请谨慎评估并做好备份。
 
 **无损切换步骤（`~/.multigravity/` 下的 `.env` 与手机配对凭据 100% 兼容，无需重新扫码配对）：**
 

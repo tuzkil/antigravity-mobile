@@ -11,6 +11,9 @@ This enhanced fork is built directly on top of [**GHSaiMo/antigravity-mobile**](
 - **Node Safety Policies & Read/Write Default Split** (`read_only`, `deny_paths`, `-readonly-default`, `-write-default`)
 - **Public Tunnel Hardening, Reverse-Proxy Polish & Bug Fixes** (per-IP rate limiting, auth lockout, browser-fingerprint blocking, `node_token` takeover prevention, `MGY_PUSH_REDACT_KEEP_LABEL=1`, and fixes for `/btw` & cross-node `/gateway/slash-commands`)
 
+> [!NOTE]
+> **Tested Environments**: The maintainer's daily setup consists solely of **Apple devices (macOS workstations + official iOS / iPadOS client)** with **`mgy-hub` deployed on Linux**. Only this combination has been fully adapted and real-world tested so far. **Windows**, **Linux as a primary development host (running Antigravity node)**, and **Android** have **not been fully tested yet** — please use with caution and feel free to report issues or test feedback!
+
 ---
 
 ## 1. Architecture Overview

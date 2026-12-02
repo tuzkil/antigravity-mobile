@@ -4,6 +4,9 @@
 
 本增强版直接基于上游 [**GHSaiMo/antigravity-mobile**](https://github.com/GHSaiMo/antigravity-mobile) `upstream/main`（`v1.3.0+` 基线 `c3ffb91b`）采用**高内聚、低侵入的插件化架构**构建：在不改变上游 `mgy` 单机模式、E2EE 中继、局域网 `mgy hub / mgy node` 6 位确认码热配对及任何既有单测的前提下，补充**跨公网 WSS/`yamux` 反向隧道**、**多机全功能聚合**、**节点只读/路径安全策略**、**离线快照与路由持久化**，并修复了多机场景下的 `/btw` 与跨机斜杠命令问题。
 
+> [!NOTE]
+> **已测环境说明**：作者日常使用设备均为 **Apple 全家桶（macOS 工作站 + iOS / iPadOS 官方客户端）**，`mgy-hub` 部署在 **Linux** 环境中。目前仅针对此场景做了完整适配与实测；**Windows**、**主力开发机 Linux（运行 Antigravity 节点）** 与 **Android 端** 均**未经过完整实机测试**，请谨慎评估使用，也非常欢迎社区测试反馈！
+
 ---
 
 ## 目录
