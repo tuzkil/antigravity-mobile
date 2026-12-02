@@ -19,6 +19,7 @@
 | **Self-Hosted Relay (BYO-Relay)**<br/>自建零知识中继节点 | [self_hosted_relay_guide.md](self_hosted_relay_guide.md) | [self_hosted_relay_guide_zh_hant.md](self_hosted_relay_guide_zh_hant.md) | [self_hosted_relay_guide_en.md](self_hosted_relay_guide_en.md) | [self_hosted_relay_guide_ja.md](self_hosted_relay_guide_ja.md) |
 | **IPv6 Direct Connection**<br/>IPv6 双栈与原生 HTTPS 直连 | [ipv6_direct_guide.md](ipv6_direct_guide.md) | [ipv6_direct_guide_zh_hant.md](ipv6_direct_guide_zh_hant.md) | [ipv6_direct_guide_en.md](ipv6_direct_guide_en.md) | [ipv6_direct_guide_ja.md](ipv6_direct_guide_ja.md) |
 | **Multi-Host Aggregation (`mgy hub`)**<br/>多机局域网聚合 Hub | [hub_guide.md](hub_guide.md) | [hub_guide_zh_hant.md](hub_guide_zh_hant.md) | [hub_guide_en.md](hub_guide_en.md) | [hub_guide_ja.md](hub_guide_ja.md) |
+| **Enhanced Public Hub (`mgy-hub` Tunnel)**<br/>满血公网反向隧道与全功能聚合 | [mgy-hub-tunnel.md](mgy-hub-tunnel.md) | — | [mgy-hub-tunnel_en.md](mgy-hub-tunnel_en.md) | — |
 | **iOS Local Build & Device Debugging**<br/>iOS 本地构建与真机调试 | [ios_build_guide.md](ios_build_guide.md) | [ios_build_guide_zh_hant.md](ios_build_guide_zh_hant.md) | [ios_build_guide_en.md](ios_build_guide_en.md) | [ios_build_guide_ja.md](ios_build_guide_ja.md) |
 
 ---

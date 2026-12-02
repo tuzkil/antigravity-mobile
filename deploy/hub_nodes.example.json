@@ -1,0 +1,29 @@
+{
+  "nodes": [
+    {
+      "id": "mac-work",
+      "name": "Mac-Work",
+      "base_url": "http://mac-work.tunnel.mgy.local",
+      "transport": "tunnel",
+      "read_only": false,
+      "deny_paths": [
+        "/Users/alice/.ssh",
+        "/Users/alice/.aws"
+      ],
+      "enabled": true
+    },
+    {
+      "id": "prod-readonly",
+      "name": "Prod-Server",
+      "base_url": "http://prod-readonly.tunnel.mgy.local",
+      "transport": "tunnel",
+      "read_only": true,
+      "deny_paths": [
+        "/etc",
+        "/root/.ssh",
+        "/var/lib/secrets"
+      ],
+      "enabled": true
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+# Multigravity Hub Caddy Reverse Proxy Example
+# Caddy 会自动申请并续期 HTTPS 证书，默认支持 WebSocket 升级与流式透传
+
+hub.example.com {
+    reverse_proxy 127.0.0.1:58900 {
+        flush_interval -1
+    }
+}

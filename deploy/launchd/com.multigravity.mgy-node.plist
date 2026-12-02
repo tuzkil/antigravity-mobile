@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.multigravity.mgy-node</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <!-- 将 /usr/local/bin/mgy 替换为你的实际二进制路径 -->
+        <string>/usr/local/bin/mgy</string>
+        <string>node</string>
+        <string>-hub</string>
+        <string>https://hub.example.com</string>
+        <string>-tunnel</string>
+        <string>-name</string>
+        <string>Mac-Work</string>
+        <string>-no-discovery</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- 替换为你的集群共享密钥（首次接入后会持久化专属 node_token 至 ~/.multigravity/hub_node.json） -->
+        <key>MGY_HUB_SECRET</key>
+        <string>replace_with_32byte_random_hex_secret</string>
+        <key>CF_TUNNEL_ENABLED</key>
+        <string>0</string>
+        <key>APNS_ENABLED</key>
+        <string>0</string>
+        <key>LIVE_ACTIVITY_PUSH_ENABLED</key>
+        <string>0</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- 将 <YOUR_USER> 替换为你的 macOS 用户名 -->
+    <key>StandardOutPath</key>
+    <string>/Users/<YOUR_USER>/Library/Logs/mgy-node.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/<YOUR_USER>/Library/Logs/mgy-node.err.log</string>
+</dict>
+</plist>

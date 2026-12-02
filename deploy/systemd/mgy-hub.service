@@ -1,0 +1,26 @@
+[Unit]
+Description=Multigravity Headless Hub (Reverse Tunnel + Multi-Node Aggregator)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 建议使用独立低权限系统用户（如 useradd -r -s /usr/sbin/nologin mgy-hub）
+User=mgy-hub
+Group=mgy-hub
+Environment=HOME=/var/lib/mgy-hub
+EnvironmentFile=/etc/mgy-hub/hub.env
+ExecStart=/usr/local/bin/mgy hub -headless -host 127.0.0.1 -port 58900 -no-discovery
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# systemd 基础沙盒加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mgy-hub
+
+[Install]
+WantedBy=multi-user.target

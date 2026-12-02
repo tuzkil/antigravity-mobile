@@ -8,6 +8,8 @@
 > Real-time chats, decision approvals, multi-agent workflows, context watermarks, and quota monitoring on your iPhone, iPhone Duo, iPad, Android, or mobile browser — anytime, anywhere.  
 > 
 > *The repository is named `antigravity-mobile`, the official product brand is **Multigravity**, and the global CLI tool is **`mgy`**.*
+>
+> 🧩 **Enhanced `mgy-hub` Fork**: Built on top of upstream [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) (MIT) with a low-intrusion plugin architecture adding cross-internet **WSS/`yamux` reverse tunnels**, **full multi-node aggregation**, **offline snapshots & node safety policies**, and `/btw` + cross-node slash-command fixes (100% compatible with unmodified App Store / Android / PWA clients). See **[Fork Overview (ZH)](README_HUB.md)**, **[Full Guide (EN)](docs/mgy-hub-tunnel_en.md)**, and **[Deploy Templates (`deploy/`)](deploy/README.md)**.
 
 [![Release](https://img.shields.io/github/v/release/GHSaiMo/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)

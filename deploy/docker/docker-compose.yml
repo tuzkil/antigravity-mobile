@@ -1,0 +1,21 @@
+services:
+  mgy-hub:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    container_name: mgy-hub
+    restart: unless-stopped
+    # 仅绑定宿主机回环端口，由宿主机 Nginx / Caddy 反代提供 HTTPS/WSS
+    ports:
+      - "127.0.0.1:58900:58900"
+    env_file:
+      - ./hub.env
+    environment:
+      - MULTIGRAVITY_HOST=0.0.0.0
+      - MULTIGRAVITY_PORT=58900
+      - MULTIGRAVITY_DATA_DIR=/data
+    volumes:
+      - mgy-hub-data:/data
+
+volumes:
+  mgy-hub-data:
