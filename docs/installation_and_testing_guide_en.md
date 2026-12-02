@@ -25,20 +25,14 @@ Both installers provide native **English / 简体中文 / 日本語** output (ov
 
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
-# Official GitHub source (recommended globally)
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
-
-# Mainland China mirror acceleration
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+# Official GitHub source pinned to release tag (verifies release archive SHA-256)
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell / Windows Terminal)
 ```powershell
-# Official GitHub source
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
-
-# Mainland China mirror acceleration
-irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+# Official GitHub source pinned to release tag (verifies release archive SHA-256)
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
 ```
 
 #### 🔄 Self-Update Existing Installations
@@ -127,7 +121,7 @@ All gateway configuration, credentials, and logs reside in `~/.multigravity/` (`
 ### Scenario 1: Fresh Online Install & Version Check
 ```bash
 rm -f ~/.local/bin/mgy
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 which mgy
 mgy version   # Expected: 1.3.0 (or current latest stable)
 ```
@@ -169,14 +163,13 @@ mgy service uninstall      # Stop and remove the background service
 
 ### Option A: One-Line Online Uninstaller (Recommended)
 ```bash
-# macOS / Linux / Git Bash
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.sh | bash
+# macOS / Linux / Git Bash (pinned release tag)
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
 ```
 ```powershell
-# Windows PowerShell
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.ps1 | iex
+# Windows PowerShell (pinned release tag)
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
 ```
-*(In Mainland China, prepend `https://ghfast.top/` to the URL.)*
 
 ### Option B: Local Uninstaller Flags
 ```bash

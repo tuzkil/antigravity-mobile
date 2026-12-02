@@ -246,7 +246,7 @@ func (h *Hub) handleDiscoveryPacket(pkt DiscoveryPacket, remote *net.UDPAddr) {
 	}
 	h.discMu.Unlock()
 
-	if secretMatch {
+	if secretMatch && !LegacyDerivedTokensDisabled() {
 		if existing, exists := h.store.GetNode(nodeID); exists && existing.Transport == TransportTunnel {
 			return
 		} else if !exists || existing.BaseURL != baseURL || existing.Name != name {

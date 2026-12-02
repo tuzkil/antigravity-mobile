@@ -384,6 +384,29 @@ func (r *tunnelRegistry) Detach(nodeID string, sess *yamux.Session) bool {
 	return true
 }
 
+func (r *tunnelRegistry) Disconnect(nodeID string) bool {
+	if r == nil {
+		return false
+	}
+	key := tunnelKey(nodeID)
+	r.mu.Lock()
+	cur, ok := r.sessions[key]
+	if ok {
+		delete(r.sessions, key)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if cur.sess != nil {
+		_ = cur.sess.Close()
+	}
+	if cur.conn != nil {
+		_ = cur.conn.Close()
+	}
+	return true
+}
+
 func (r *tunnelRegistry) IsConnected(nodeID string) bool {
 	if r == nil {
 		return false
@@ -528,7 +551,7 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg = node
 		changed := false
-		if !cfg.Static && IsLegacyDerivedNodeToken(cfg.Token, h.store.Secret(), cfg.ID) {
+		if IsLegacyDerivedNodeToken(cfg.Token, h.store.Secret(), cfg.ID) {
 			cfg.Token = MintRandomNodeToken()
 			changed = true
 			slog.Info("[HubTunnel] Rotated legacy derived node token to independent random token", "node_id", cfg.ID)
@@ -613,20 +636,7 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 			name = nodeID
 		}
 		assignedToken := MintRandomNodeToken()
-		readOnly := false
-		var denyPaths []string
-		if preSeeded != nil {
-			readOnly = preSeeded.ReadOnly
-			denyPaths = append(denyPaths, preSeeded.DenyPaths...)
-		}
-		if joinRes.Ticket != nil {
-			if joinRes.Ticket.ReadOnly {
-				readOnly = true
-			}
-			if len(joinRes.Ticket.DenyPaths) > 0 {
-				denyPaths = append(denyPaths, joinRes.Ticket.DenyPaths...)
-			}
-		}
+		readOnly, denyPaths := MergeNodePolicy(preSeeded, joinRes.Ticket)
 		upserted, err := h.store.UpsertNode(NodeConfig{
 			ID:        nodeID,
 			Name:      name,
@@ -869,6 +879,7 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 	wsConn.SetReadLimit(tunnelWSMaxFrameBytes)
 	defer wsConn.Close()
 
+	activeNodeID := creds.NodeID
 	// Persist Hub metadata & assigned token if returned in handshake headers.
 	if resp != nil {
 		a.mu.Lock()
@@ -900,6 +911,7 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 		}
 		a.joined = true
 		credsCopy := a.creds
+		activeNodeID = credsCopy.NodeID
 		a.mu.Unlock()
 		if changed {
 			_ = SaveNodeCredentials(a.opts.DataDir, credsCopy)
@@ -921,7 +933,7 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 		localAddr = fmt.Sprintf("127.0.0.1:%d", port)
 	}
 
-	slog.Info("[HubNode] Reverse WSS/yamux tunnel active", "hub", wsURL, "node_id", creds.NodeID, "local", localAddr)
+	slog.Info("[HubNode] Reverse WSS/yamux tunnel active", "hub", wsURL, "node_id", activeNodeID, "local", localAddr)
 
 	done := make(chan struct{})
 	go func() {

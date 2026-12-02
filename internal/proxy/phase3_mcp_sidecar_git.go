@@ -649,6 +649,7 @@ func removeLocalSidecarFromConfig(sidecarID string) error {
 
 // HandleGitExtra handles branch listing, checkout/create branch, and discarding file changes.
 func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -686,6 +687,10 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repoRoot = validRepoRoot
+	if IsPathDeniedInContext(ctx, repoRoot) {
+		writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
+		return
+	}
 
 	switch r.URL.Path {
 	case "/gateway/git/branches":
@@ -732,6 +737,14 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 		if len(targets) == 0 {
 			writeRPCError(w, http.StatusBadRequest, i18n.T4For(uiLang, "请指定要丢弃改动的文件路径", "請指定要捨棄變更的檔案路徑", "Please specify file path(s) to discard", "変更を破棄するファイルパスを指定してください"))
 			return
+		}
+		if denyPaths := DenyPathsFromContext(ctx); len(denyPaths) > 0 {
+			for _, pth := range targets {
+				if isGitRelPathDenied(denyPaths, repoRoot, pth) {
+					writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
+					return
+				}
+			}
 		}
 		// Best-effort upstream DiscardFileChanges alongside safe local git restore/clean.
 		uris := make([]string, 0, len(targets))

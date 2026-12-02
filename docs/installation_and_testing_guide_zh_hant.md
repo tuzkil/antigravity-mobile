@@ -25,20 +25,14 @@
 
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
-# GitHub 官方源（海外與台港推薦）
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
-
-# 中國大陸鏡像加速源
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+# GitHub 官方固定版本標籤（推薦，內建 SHA-256 強校驗與下載鏡像備援）
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell / Windows Terminal)
 ```powershell
-# GitHub 官方源
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
-
-# 中國大陸鏡像加速源
-irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+# GitHub 官方固定版本標籤（推薦，內建 SHA-256 強校驗與下載鏡像備援）
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
 ```
 
 #### 🔄 已安裝用戶一鍵自更新
@@ -127,7 +121,7 @@ flowchart TD
 ### 情境一：線上安裝與版本驗收
 ```bash
 rm -f ~/.local/bin/mgy
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 which mgy
 mgy version   # 預期輸出 1.3.0（或目前最新正式版）
 ```
@@ -166,14 +160,13 @@ mgy service uninstall      # 停止並移除背景服務
 
 ### 方法 A：一鍵線上徹底解除安裝（推薦）
 ```bash
-# macOS / Linux / Git Bash
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.sh | bash
+# macOS / Linux / Git Bash（GitHub 官方固定版本標籤）
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
 ```
 ```powershell
-# Windows PowerShell
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.ps1 | iex
+# Windows PowerShell（GitHub 官方固定版本標籤）
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
 ```
-*（中國大陸環境可在 URL 前加上 `https://ghfast.top/`）*
 
 ### 方法 B：本機腳本與進階保留選項
 ```bash

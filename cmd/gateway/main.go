@@ -278,6 +278,7 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		}
 	}
 	hubHeadless := fs.Bool("headless", defaultHeadless, i18n.T("无头 Hub 模式（不依赖本机 Antigravity 实例，适合 NAS/服务器）", "Headless Hub mode (no local Antigravity LS required, ideal for NAS/server)"))
+	hubNodeIDFlag := fs.String("id", os.Getenv("MGY_NODE_ID"), i18n.T("可选：显式指定节点稳定 ID（环境变量: MGY_NODE_ID）", "Optional explicit stable node ID (env: MGY_NODE_ID)"))
 	hubNameFlag := fs.String("name", firstNonEmptyEnv("MGY_NODE_NAME", "MGY_HUB_NAME"), i18n.T("Hub 或节点显示名称（用于会话/项目 [名称] 前缀）", "Hub or Node display name (used as [name] prefix in sessions/projects)"))
 	hubSecretFlag := fs.String("secret", os.Getenv("MGY_HUB_SECRET"), i18n.T("Hub 集群共享密钥（局域网同密钥节点自动免密加入）", "Shared Hub cluster secret for zero-touch LAN auto-join"))
 	hubEnrollFlag := fs.String("enroll", os.Getenv("MGY_HUB_ENROLL_TOKEN"), i18n.T("由 mgy hub enroll 签发的短时一次性入网令牌", "Short-lived single-use enrollment token from 'mgy hub enroll'"))
@@ -298,6 +299,7 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		Mode:             mode,
 		Headless:         mode == modeHub && *hubHeadless,
 		HubName:          strings.TrimSpace(*hubNameFlag),
+		NodeID:           strings.TrimSpace(*hubNodeIDFlag),
 		NodeName:         strings.TrimSpace(*hubNameFlag),
 		Secret:           strings.TrimSpace(*hubSecretFlag),
 		EnrollToken:      strings.TrimSpace(*hubEnrollFlag),
@@ -711,6 +713,7 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		passiveStandalone := hubCfg.Mode == modeStandalone
 		na, nErr := hub.NewNodeAgent(hub.NodeAgentOptions{
 			DataDir:              config.GetDataDir(),
+			NodeID:               hubCfg.NodeID,
 			NodeName:             gatewayName,
 			HTTPPort:             *port,
 			AutoAdvertiseBaseURL: lanAdvertiseURL,

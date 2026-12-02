@@ -285,12 +285,13 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 	annotations := map[string]interface{}{
 		"lastUserViewTime": time.Now().UTC().Format("2006-01-02T15:04:05.999Z"),
 	}
-	if _, isOrchSpec := resolveOrchestratorSpec(req.Model); isOrchSpec || isBareOrchestratorAnchor(req.Model) {
+	_, isOrchSpec := resolveOrchestratorSpec(req.Model)
+	isOrch := isOrchSpec || isBareOrchestratorAnchor(req.Model)
+	if isOrch {
 		annotations["planExecute"] = true
 		SetCascadePlanExecute(cascadeID, true)
 	} else {
 		annotations["planExecute"] = false
-		MarkCascadePlanExecuteCleared(cascadeID)
 	}
 	annPayload := map[string]interface{}{
 		"cascadeId":   cascadeID,
@@ -305,7 +306,11 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 				annReq.Header.Set("x-codeium-csrf-token", token)
 			}
 			if annResp, err := p.mediumClient.Do(annReq); err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(annResp.Body, 4096))
 				annResp.Body.Close()
+				if !isOrch && annResp.StatusCode >= 200 && annResp.StatusCode < 300 {
+					MarkCascadePlanExecuteCleared(cascadeID)
+				}
 			}
 		}
 	}

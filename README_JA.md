@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-   <b>拡張版リリース</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.3)</a> &nbsp;·&nbsp; <b>詳細ガイド</b>：<a href="docs/mgy-hub-tunnel_ja.md">日本語</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> &nbsp;·&nbsp; <b>テンプレート</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>公式 iOS アプリ</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上流リポジトリ</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>拡張版リリース</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.4)</a> &nbsp;·&nbsp; <b>詳細ガイド</b>：<a href="docs/mgy-hub-tunnel_ja.md">日本語</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> &nbsp;·&nbsp; <b>テンプレート</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>公式 iOS アプリ</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上流リポジトリ</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
@@ -91,12 +91,12 @@
 
 **macOS / Linux / Windows (Git Bash):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -106,7 +106,7 @@ irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scr
 
 ```bash
 # 1) スクリプトを一度保存して内容を確認してから実行
-curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh
 less install.sh && bash install.sh
 
 # 2) または Releases からアーカイブと checksums.txt をダウンロードして検証
@@ -339,13 +339,13 @@ mgy help             # 全コマンド一覧と起動オプションを表示
 <summary>🗑️ ゲートウェイの完全アンインストールと設定削除</summary>
 
 ```bash
-# macOS / Linux / Git Bash
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.sh | bash
+# macOS / Linux / Git Bash（固定リリースタグ）
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
 ```
 
 ```powershell
-# Windows PowerShell
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.ps1 | iex
+# Windows PowerShell（固定リリースタグ）
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
 ```
 *（`--keep-config` で設定ファイルを保持、`--keep-cf` で Cloudflare エンジンを保持できます）*
 </details>

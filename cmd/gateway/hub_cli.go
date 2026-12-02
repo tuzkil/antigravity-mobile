@@ -33,6 +33,7 @@ type hubLaunchConfig struct {
 	Mode             gatewayMode
 	Headless         bool
 	HubName          string
+	NodeID           string
 	NodeName         string
 	Secret           string
 	EnrollToken      string
@@ -80,6 +81,9 @@ func runHubCmd(args []string) {
 		case "enroll", "join-token":
 			runHubEnrollCmd(args[1:])
 			return
+		case "revoke-legacy":
+			runHubRevokeLegacyCmd(args[1:])
+			return
 		case "help", "-h", "--help":
 			printHubHelp()
 			return
@@ -112,7 +116,8 @@ func printHubHelp() {
   mgy hub add <url> [-name 名称]            手动添加静态局域网节点
   mgy hub remove <id|名称>                  从 Hub 移除指定节点
   mgy hub filter <all|local|节点>           切换移动端看到的节点视图（立即同步刷新）
-  mgy hub enroll [-name 名称] [-readonly]   签发短时一次性节点入网令牌（推荐公网工作站使用，免分发集群密钥）
+  mgy hub enroll [-id ID] [-name 名称] [-readonly]  签发短时一次性节点入网令牌（推荐公网工作站使用，免分发集群密钥）
+  mgy hub revoke-legacy [-all]              吊销旧版共享密钥派生令牌（保留节点权限策略，便于逐台重登）
   mgy hub secret                            查看集群共享密钥与免交互加入命令
 
   被接入主机管理 (在普通 mgy 机器上执行):
@@ -139,6 +144,7 @@ Node 启动参数 (mgy node):
   -enroll <令牌>            由 mgy hub enroll 签发的短时一次性入网令牌（环境变量: MGY_HUB_ENROLL_TOKEN）
   -code <加入码>            Hub 启动看板打印的 6 位局域网一次性加入码
   -secret <密钥>            与 Hub 一致的集群共享密钥（环境变量: MGY_HUB_SECRET）
+  -id <节点ID>              可选：显式指定节点稳定 ID（环境变量: MGY_NODE_ID）
   -name <名称>              节点显示名称，会话与项目将自动标注为 [名称]（默认取主机名）
 `)
 		return
@@ -195,7 +201,8 @@ Usage:
   mgy hub add <url> [-name NAME]            Add a static LAN node to the Hub
   mgy hub remove <id|name>                  Remove a node from the Hub
   mgy hub filter <all|local|node>           Switch active node filter (instantly pushes refresh)
-  mgy hub enroll [-name NAME] [-readonly]   Issue a short-lived one-time node enrollment token (recommended for public Hubs)
+  mgy hub enroll [-id ID] [-name NAME] [-readonly]  Issue a short-lived one-time node enrollment token (recommended for public Hubs)
+  mgy hub revoke-legacy [-all]              Revoke legacy derived node tokens (preserving node policies for clean re-enrollment)
   mgy hub secret                            Print cluster secret and one-line node join command
 
   Host-Side Hub Authorization (run on an ordinary mgy machine):
@@ -222,6 +229,7 @@ Node Flags (mgy node):
   -enroll <token>           Short-lived single-use enrollment token from 'mgy hub enroll' (env: MGY_HUB_ENROLL_TOKEN)
   -code <join-code>         One-time 6-char LAN join code shown on Hub startup banner
   -secret <secret>          Shared cluster secret matching Hub (env: MGY_HUB_SECRET)
+  -id <node-id>             Optional explicit stable node ID (env: MGY_NODE_ID)
   -name <name>              Node display name prefixed as [name] in lists (default: hostname)
 `)
 }
@@ -835,9 +843,58 @@ func runHubEnrollCmd(args []string) {
 	if out.ReadOnly {
 		fmt.Println("Policy:                read_only=true")
 	}
+	idArg := ""
+	if out.NodeID != "" {
+		idArg = fmt.Sprintf(" -id %q", out.NodeID)
+	}
 	nameArg := ""
 	if out.NodeName != "" {
 		nameArg = fmt.Sprintf(" -name %q", out.NodeName)
 	}
-	fmt.Printf("Join Command:          mgy node -hub https://<your-hub-domain> -enroll %s%s -no-discovery\n", out.Token, nameArg)
+	fmt.Printf("Join Command:          mgy node -hub https://<your-hub-domain> -enroll %s%s%s -no-discovery\n", out.Token, idArg, nameArg)
+}
+
+func runHubRevokeLegacyCmd(args []string) {
+	fs := flag.NewFlagSet("hub revoke-legacy", flag.ExitOnError)
+	portFlag := fs.Int("port", defaultPort(), "Hub port")
+	allFlag := fs.Bool("all", false, "Revoke tokens for ALL registered nodes (not only legacy derived tokens)")
+	_ = fs.Parse(args)
+
+	payload, _ := json.Marshal(map[string]any{"all": *allFlag})
+	u := fmt.Sprintf("http://127.0.0.1:%d/gateway/hub/revoke-legacy", *portFlag)
+	req, _ := http.NewRequest(http.MethodPost, u, bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	if tok := loadAdminTokenForCLI(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := hubAdminHTTPClient().Do(req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "❌ HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
+		os.Exit(1)
+	}
+	var out struct {
+		RevokedIDs []string `json:"revoked_ids"`
+		Count      int      `json:"count"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		fmt.Fprintf(os.Stderr, "❌ unexpected hub response: %s\n", strings.TrimSpace(string(body)))
+		os.Exit(1)
+	}
+	if out.Count == 0 {
+		fmt.Println(i18n.T("未发现需要吊销的旧版派生节点令牌。", "No legacy derived node tokens found to revoke."))
+		return
+	}
+	fmt.Printf(i18n.T("已吊销 %d 个节点的令牌（节点 read_only/deny_paths 策略已保留）：%s\n",
+		"Revoked tokens for %d node(s) (read_only/deny_paths policies preserved): %s\n"),
+		out.Count, strings.Join(out.RevokedIDs, ", "))
+	fmt.Println(i18n.T("请为每台工作站签发一次性入网令牌重新接入：", "Re-enroll each workstation with a one-time enrollment token:"))
+	for _, id := range out.RevokedIDs {
+		fmt.Printf("  mgy hub enroll -id %s\n", id)
+	}
 }

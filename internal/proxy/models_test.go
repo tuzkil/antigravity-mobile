@@ -1606,3 +1606,88 @@ func TestHandleSendUserCascadeMessage_ColdStartAndJetboxWriteClearPlanExecute(t 
 		t.Fatalf("HandleCreateCascade initial prompt missing customAgentSpec planExecute=false: %+v", createCalls)
 	}
 }
+
+func TestHandleSendUserCascadeMessage_RetriesPlanExecuteClearAfter503(t *testing.T) {
+	resetLiveModels(t)
+	cid := "cid-retry-503-clear"
+	t.Cleanup(func() {
+		defaultTrajCache.cascadeModelsMu.Lock()
+		delete(defaultTrajCache.cascadeModels, cid)
+		delete(defaultTrajCache.cascadePlanExecute, cid)
+		delete(defaultTrajCache.cascadePlanExecCleared, cid)
+		defaultTrajCache.cascadeModelsMu.Unlock()
+		defaultTrajCache.cascadeConfigsMu.Lock()
+		delete(defaultTrajCache.cascadeConfigs, cid)
+		defaultTrajCache.cascadeConfigsMu.Unlock()
+	})
+
+	var annMu sync.Mutex
+	annAttempts := 0
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/UpdateConversationAnnotations") {
+			annMu.Lock()
+			annAttempts++
+			attempt := annAttempts
+			annMu.Unlock()
+			if attempt == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"transient 503"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	port, token := p.ActiveUpstream()
+
+	okRP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	// 1st send: UpdateConversationAnnotations returns 503 -> message succeeds, but local cleared flag must NOT be set.
+	req1 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cid+`","text":"first try"}`))
+	req1.Header.Set("X-Antigravity-Model", "gemini-4-neon-high")
+	rec1 := httptest.NewRecorder()
+	p.handleSendUserCascadeMessage(rec1, req1, okRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("1st send expected 200, got %d", rec1.Code)
+	}
+	if !NeedsPlanExecuteAnnotationClear(cid) {
+		t.Fatalf("expected NeedsPlanExecuteAnnotationClear to remain true after 503 failure")
+	}
+
+	// 2nd send: retries UpdateConversationAnnotations -> gets 200 -> marks cleared.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cid+`","text":"second try"}`))
+	req2.Header.Set("X-Antigravity-Model", "gemini-4-neon-high")
+	rec2 := httptest.NewRecorder()
+	p.handleSendUserCascadeMessage(rec2, req2, okRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("2nd send expected 200, got %d", rec2.Code)
+	}
+	if NeedsPlanExecuteAnnotationClear(cid) {
+		t.Fatalf("expected NeedsPlanExecuteAnnotationClear to become false after 200 success")
+	}
+
+	// 3rd send: already cleared -> must NOT trigger a 3rd annotation RPC.
+	req3 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cid+`","text":"third try"}`))
+	req3.Header.Set("X-Antigravity-Model", "gemini-4-neon-high")
+	rec3 := httptest.NewRecorder()
+	p.handleSendUserCascadeMessage(rec3, req3, okRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("3rd send expected 200, got %d", rec3.Code)
+	}
+
+	annMu.Lock()
+	gotAttempts := annAttempts
+	annMu.Unlock()
+	if gotAttempts != 2 {
+		t.Fatalf("expected exactly 2 UpdateConversationAnnotations attempts (1 failed 503 + 1 retry 200), got %d", gotAttempts)
+	}
+}

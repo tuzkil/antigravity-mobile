@@ -7,6 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -191,5 +194,98 @@ func TestHandleGitStatus_WithGitHubPullRequests(t *testing.T) {
 	_ = postJSON(t, p.HandleGitStatus, "/gateway/git/status", `{"cascadeId":"casc-pr"}`)
 	if prCalls != 1 {
 		t.Fatalf("expected 1 upstream GetGitHubPullRequests call due to cache, got %d", prCalls)
+	}
+}
+
+func TestGitActionsEnforceDenyPaths_StatusCommitAllPushAndDiscard(t *testing.T) {
+	root := newTestRepo(t)
+
+	// Set up a bare local remote and push initial commit so upstream tracking is configured.
+	bareRemote := t.TempDir()
+	if out, err := exec.Command("git", "init", "--bare", bareRemote).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command("git", "-C", root, "remote", "add", "origin", bareRemote).CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command("git", "-C", root, "push", "-u", "origin", "main").CombinedOutput(); err != nil {
+		t.Fatalf("initial git push: %v (%s)", err, string(out))
+	}
+
+	writeTestFile(t, root, filepath.Join("app", "ok.txt"), "allowed change\n")
+	writeTestFile(t, root, filepath.Join("secrets", "prod.key"), "SUPER_SECRET_KEY\n")
+
+	deniedDir := filepath.Join(root, "secrets")
+	denyHeader := EncodeDenyPathsHeader([]string{deniedDir})
+	p := fakeLSWithWorkspace(t, "casc-deny", localPathToFileURI(root))
+
+	postWithDeny := func(h http.HandlerFunc, reqPath, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, reqPath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Mgy-Hub-Forwarded", "1")
+		req.Header.Set(HeaderHubDenyPaths, denyHeader)
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		return rec
+	}
+
+	// 1. HandleGitStatus must filter out secrets/prod.key while keeping app/ok.txt.
+	stRec := postWithDeny(p.HandleGitStatus, "/gateway/git/status?refresh=1", `{"cascadeId":"casc-deny"}`)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("HandleGitStatus expected 200, got %d (%s)", stRec.Code, stRec.Body.String())
+	}
+	var st GitStatusResponse
+	if err := json.Unmarshal(stRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if len(st.Files) != 1 || st.Files[0].Path != "app/ok.txt" {
+		t.Fatalf("expected only app/ok.txt in filtered git status, got %+v", st.Files)
+	}
+
+	// 2. Explicit commit targeting secrets/prod.key must be rejected with 403.
+	explicitRec := postWithDeny(p.HandleGitCommit, "/gateway/git/commit", `{"cascadeId":"casc-deny","message":"leak","paths":["secrets/prod.key"]}`)
+	if explicitRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 committing denied path, got %d (%s)", explicitRec.Code, explicitRec.Body.String())
+	}
+
+	// 3. "Commit All" (paths omitted) + push:true must commit & push ONLY app/ok.txt,
+	//    leaving secrets/prod.key uncommitted and absent from the bare remote.
+	allRec := postWithDeny(p.HandleGitCommit, "/gateway/git/commit", `{"cascadeId":"casc-deny","message":"commit allowed","push":true}`)
+	if allRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on commit-all of allowed files, got %d (%s)", allRec.Code, allRec.Body.String())
+	}
+	var cr GitCommitResponse
+	_ = json.Unmarshal(allRec.Body.Bytes(), &cr)
+	if !cr.Committed || !cr.Pushed {
+		t.Fatalf("expected committed+pushed for allowed file, got %+v", cr)
+	}
+	remoteFiles, err := exec.Command("git", "--git-dir", bareRemote, "show", "--pretty=format:", "--name-only", "main").CombinedOutput()
+	if err != nil {
+		t.Fatalf("inspect remote HEAD: %v (%s)", err, string(remoteFiles))
+	}
+	if !strings.Contains(string(remoteFiles), "app/ok.txt") || strings.Contains(string(remoteFiles), "secrets/prod.key") {
+		t.Fatalf("remote HEAD must contain ONLY app/ok.txt and NEVER secrets/prod.key, got %q", string(remoteFiles))
+	}
+
+	// 4. Pre-staging secrets/prod.key locally when no allowed files changed -> commit MUST return 403 and not commit it.
+	if out, err := exec.Command("git", "-C", root, "add", "secrets/prod.key").CombinedOutput(); err != nil {
+		t.Fatalf("pre-stage secret: %v (%s)", err, string(out))
+	}
+	preStagedRec := postWithDeny(p.HandleGitCommit, "/gateway/git/commit", `{"cascadeId":"casc-deny","message":"should fail"}`)
+	if preStagedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when only denied file is staged, got %d (%s)", preStagedRec.Code, preStagedRec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "secrets", "prod.key")); err != nil {
+		t.Fatalf("secrets/prod.key should still exist on disk: %v", err)
+	}
+
+	// 5. HandleGitExtra /gateway/git/discard targeting secrets/prod.key must return 403 and leave file untouched.
+	t.Setenv("MULTIGRAVITY_ALLOWED_WORKSPACES", root)
+	discardRec := postWithDeny(p.HandleGitExtra, "/gateway/git/discard", `{"cascadeId":"casc-deny","repoPath":"`+filepath.ToSlash(root)+`","paths":["secrets/prod.key"]}`)
+	if discardRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 discarding denied path, got %d (%s)", discardRec.Code, discardRec.Body.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "secrets", "prod.key")); err != nil || !strings.Contains(string(b), "SUPER_SECRET_KEY") {
+		t.Fatalf("secrets/prod.key was altered by denied discard: err=%v content=%q", err, string(b))
 	}
 }

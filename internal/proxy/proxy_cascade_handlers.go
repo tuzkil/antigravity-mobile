@@ -713,9 +713,13 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 				clearOrchestratorAgentSpec(rawMap)
 				if wasPlanExecute || NeedsPlanExecuteAnnotationClear(cascadeID) {
 					if cascadeID != "" && port > 0 {
-						p.setCascadePlanExecuteAnnotation(cascadeID, port, token, false)
+						if p.setCascadePlanExecuteAnnotation(cascadeID, port, token, false) {
+							MarkCascadePlanExecuteCleared(cascadeID)
+						} else if wasPlanExecute {
+							// Keep planExecute=true in local cache so subsequent turns retry clearing upstream.
+							SetCascadePlanExecute(cascadeID, true)
+						}
 					}
-					MarkCascadePlanExecuteCleared(cascadeID)
 				}
 			}
 
@@ -795,9 +799,9 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func (p *Proxy) setCascadePlanExecuteAnnotation(cascadeID string, port int, token string, enabled bool) {
+func (p *Proxy) setCascadePlanExecuteAnnotation(cascadeID string, port int, token string, enabled bool) bool {
 	if cascadeID == "" || port == 0 || p.shortClient == nil {
-		return
+		return false
 	}
 	payload, err := json.Marshal(map[string]interface{}{
 		"cascadeId":        cascadeID,
@@ -807,23 +811,27 @@ func (p *Proxy) setCascadePlanExecuteAnnotation(cascadeID string, port int, toke
 		},
 	})
 	if err != nil {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	annURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", port)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, annURL, bytes.NewReader(payload))
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	if token != "" {
 		req.Header.Set("x-codeium-csrf-token", token)
 	}
-	if resp, err := p.shortClient.Do(req); err == nil {
-		resp.Body.Close()
+	resp, err := p.shortClient.Do(req)
+	if err != nil {
+		return false
 	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
 func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string) {

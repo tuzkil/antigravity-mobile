@@ -148,17 +148,17 @@ You can attach policies directly at enrollment time (`mgy hub enroll -name Prod-
 - **Default Target Split**:
   - `-readonly-default <node>` (`MGY_HUB_READONLY_DEFAULT`): default node for unscoped read-only endpoints.
   - `-write-default <node>` (`MGY_HUB_WRITE_DEFAULT`): default node for unscoped write/creation endpoints (never selects a `read_only` node).
-- **Per-Node Independent Tokens & Credential Isolation**: Each onboarded node receives a CSPRNG random `node_token` (`mgy_ntok_...`) independent of `MGY_HUB_SECRET`; legacy derived tokens rotate automatically on reconnect. Node tokens on the Hub are strictly restricted to `/api/v1/hub/internal/event` (never accepted as mobile client credentials). Public reverse-proxy endpoints reject 6-char join codes by default. If you wipe `hub_node.json` on a rebuilt machine, run `mgy hub remove <node_id>` on the Hub and re-enroll.
+- **Per-Node Independent Tokens & Credential Isolation**: Each onboarded node receives a CSPRNG random `node_token` (`mgy_ntok_...`) independent of `MGY_HUB_SECRET`; legacy derived tokens rotate automatically on reconnect. If upgrading from `v1.3.0-hub.1` or suspecting shared-secret exposure, rotate `MGY_HUB_SECRET`, run `mgy hub revoke-legacy` (or `-all`), set `MGY_HUB_DISABLE_LEGACY_TOKENS=1`, and re-enroll workstations via `mgy hub enroll -id <node_id>`. Node tokens on the Hub are strictly restricted to `/api/v1/hub/internal/event` (never accepted as mobile client credentials), and cross-node event claims cannot hijack another node's cascade routes. Public reverse-proxy endpoints reject 6-char join codes by default. If you wipe `hub_node.json` on a rebuilt machine, run `mgy hub remove <node_id>` on the Hub and re-enroll.
 
 ---
 
 ## 5. Security Hardening Summary
 
 - **`HandleTunnel` (`/api/v1/hub/tunnel`)**: per-IP rate limiting (`30/min`), failed-auth lockout (`429` + `Retry-After`), browser `Origin` & `Sec-Fetch-*` rejection (`403`), `4 MiB` WebSocket read cap, per-node random `node_token` anti-takeover (`409`), disabled-node blocking (`403`), and rejection of 6-char join codes over public reverse proxies.
-- **`handleNodeRegister` (`/api/v1/hub/register`)**: retains upstream `registerRL` rate limiting and LAN restrictions for LAN nodes, permitting public reverse-proxy registration **only** after strict enrollment/secret authentication when `transport == "tunnel"`.
-- **Two-Layer `deny_paths` Enforcement**: enforced both on the Hub (request validation + search response filtering) and directly inside the target Node's file walker, code/file search, `@` mentions, directory browser, and file readers (including symlink resolution).
+- **`handleNodeRegister` (`/api/v1/hub/register`)**: retains upstream `registerRL` rate limiting and LAN restrictions for LAN nodes, permitting public reverse-proxy registration **only** after strict enrollment/secret authentication when `transport == "tunnel"`, and merges pre-seeded and ticket `deny_paths` / `read_only` identically to tunnel registration.
+- **Two-Layer `deny_paths` Enforcement**: enforced both on the Hub (request validation + search response filtering) and directly inside the target Node's file walker, code/file search, `@` mentions, directory browser, file readers, and Git operations (`status`, `commit`, `push`, `discard`, including symlink resolution).
 - **E2EE Enforcement**: setting `MGY_FORCE_E2EE=1` protects all client traffic while keeping `/api/v1/hub/{register,tunnel,internal/event}` operational.
-- **Recommended Production Hygiene**: bind Hub to `127.0.0.1:58900` behind TLS, enable `MULTIGRAVITY_DISABLE_QUERY_TOKEN=1`, store `hub.env` outside the repo/Docker build context (`chmod 600`), onboard workstations via `mgy hub enroll`, and apply `read_only` / `deny_paths` to sensitive hosts.
+- **Recommended Production Hygiene**: bind Hub to `127.0.0.1:58900` behind TLS, enable `MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` and `MGY_HUB_DISABLE_LEGACY_TOKENS=1`, store `hub.env` outside the repo/Docker build context (`chmod 600`), onboard workstations via `mgy hub enroll`, and apply `read_only` / `deny_paths` to sensitive hosts.
 
 ---
 

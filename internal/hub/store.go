@@ -278,13 +278,14 @@ func (s *Store) IssueEnrollToken(opts EnrollOptions) EnrollTicket {
 }
 
 // ConsumeEnrollToken validates and atomically consumes a single-use enrollment token.
-func (s *Store) ConsumeEnrollToken(rawToken, reqNodeID string) (EnrollTicket, bool) {
+// When the ticket pins a NodeID, the Hub assigns that NodeID to the onboarding workstation
+// (and returns it so the workstation persists it), so auto-generated local IDs on fresh hosts do not 401.
+func (s *Store) ConsumeEnrollToken(rawToken, _ string) (EnrollTicket, bool) {
 	tok := strings.TrimSpace(rawToken)
 	if !IsEnrollToken(tok) {
 		return EnrollTicket{}, false
 	}
 	now := time.Now()
-	reqID := SanitizeNodeID(reqNodeID)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -294,14 +295,52 @@ func (s *Store) ConsumeEnrollToken(rawToken, reqNodeID string) (EnrollTicket, bo
 			continue
 		}
 		if ConstantTimeEquals(tok, t.Token) {
-			if t.NodeID != "" && reqID != "" && !strings.EqualFold(t.NodeID, reqID) {
-				return EnrollTicket{}, false
-			}
 			delete(s.enrollTickets, k)
 			return t, true
 		}
 	}
 	return EnrollTicket{}, false
+}
+
+func dedupeNonEmptyStrings(groups ...[]string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, g := range groups {
+		for _, raw := range g {
+			p := strings.TrimSpace(raw)
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// MergeNodePolicy merges any pre-seeded/existing node policy with an optional onboarding EnrollTicket,
+// preserving read_only=true and taking the deduplicated union of deny_paths.
+func MergeNodePolicy(existing *NodeConfig, ticket *EnrollTicket) (readOnly bool, denyPaths []string) {
+	var existingDeny, ticketDeny []string
+	if existing != nil {
+		readOnly = existing.ReadOnly
+		existingDeny = existing.DenyPaths
+	}
+	if ticket != nil {
+		if ticket.ReadOnly {
+			readOnly = true
+		}
+		ticketDeny = ticket.DenyPaths
+	}
+	denyPaths = dedupeNonEmptyStrings(existingDeny, ticketDeny)
+	return readOnly, denyPaths
+}
+
+// LegacyDerivedTokensDisabled reports whether MGY_HUB_DISABLE_LEGACY_TOKENS is enabled to reject
+// deterministic MGY_HUB_SECRET-derived node tokens (mgy_node_...) during or after cluster migration.
+func LegacyDerivedTokensDisabled() bool {
+	v := strings.TrimSpace(os.Getenv("MGY_HUB_DISABLE_LEGACY_TOKENS"))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 // ActiveFilter returns "" (all) or the selected node ID.
@@ -366,13 +405,17 @@ func (s *Store) UpsertNode(cfg NodeConfig) (NodeConfig, error) {
 		}
 		if len(cfg.DenyPaths) == 0 && len(prev.DenyPaths) > 0 {
 			cfg.DenyPaths = append([]string(nil), prev.DenyPaths...)
+		} else if len(cfg.DenyPaths) > 0 {
+			cfg.DenyPaths = dedupeNonEmptyStrings(cfg.DenyPaths)
 		}
 		if !prev.AddedAt.IsZero() {
 			cfg.AddedAt = prev.AddedAt
 		}
+	} else if len(cfg.DenyPaths) > 0 {
+		cfg.DenyPaths = dedupeNonEmptyStrings(cfg.DenyPaths)
 	}
 	if cfg.Token == "" {
-		if cfg.Static && s.hubSecret != "" {
+		if cfg.Static && s.hubSecret != "" && cfg.Transport != TransportTunnel && !LegacyDerivedTokensDisabled() {
 			cfg.Token = DeriveNodeToken(s.hubSecret, cfg.ID)
 		} else {
 			cfg.Token = MintRandomNodeToken()
@@ -450,10 +493,14 @@ func (s *Store) ValidateNodeToken(token string) (NodeConfig, bool) {
 	if token == "" {
 		return NodeConfig{}, false
 	}
+	disableLegacy := LegacyDerivedTokensDisabled()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, n := range s.nodes {
 		if !n.Enabled || n.Token == "" {
+			continue
+		}
+		if disableLegacy && !IsRandomNodeToken(n.Token) && (strings.HasPrefix(n.Token, "mgy_node_") || IsLegacyDerivedNodeToken(n.Token, s.hubSecret, n.ID)) {
 			continue
 		}
 		if ConstantTimeEquals(token, n.Token) {
@@ -461,6 +508,32 @@ func (s *Store) ValidateNodeToken(token string) (NodeConfig, bool) {
 		}
 	}
 	return NodeConfig{}, false
+}
+
+// RevokeLegacyNodeTokens clears Token on every node holding a non-random legacy token
+// (or every node when revokeAll is true), preserving ID/Name/ReadOnly/DenyPaths policy stubs
+// so operators can re-enroll each workstation cleanly via one-time `mgy hub enroll -id <id>`.
+func (s *Store) RevokeLegacyNodeTokens(revokeAll bool) ([]NodeConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var revoked []NodeConfig
+	for id, n := range s.nodes {
+		if n.Token == "" {
+			continue
+		}
+		if !revokeAll && IsRandomNodeToken(n.Token) {
+			continue
+		}
+		n.Token = ""
+		s.nodes[id] = n
+		revoked = append(revoked, n)
+	}
+	if len(revoked) > 0 {
+		if err := s.saveLocked(); err != nil {
+			return revoked, err
+		}
+	}
+	return revoked, nil
 }
 
 // AuthorizeJoin verifies either the Hub's shared cluster secret, one-time enrollment token, or LAN join code.

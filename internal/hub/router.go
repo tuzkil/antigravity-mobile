@@ -637,7 +637,7 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			h.HandleTunnel(w, r)
 			return
 		case path == "/api/v1/hub/internal/event":
-			h.handleInternalNodeEvent(w, r)
+			h.handleInternalNodeEvent(w, r, local)
 			return
 		case path == "/gateway/hub/status":
 			h.handleHubStatus(w, r)
@@ -647,6 +647,9 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			return
 		case path == "/gateway/hub/enroll":
 			h.handleHubEnroll(w, r)
+			return
+		case path == "/gateway/hub/revoke-legacy":
+			h.handleHubRevokeLegacy(w, r)
 			return
 		case path == "/gateway/hub/filter":
 			h.handleHubFilter(w, r)
@@ -1008,6 +1011,9 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 		if h.ext != nil {
 			h.ext.clearDeviceFocusForNode(id)
 		}
+		if h.tunnels != nil {
+			h.tunnels.Disconnect(id)
+		}
 		h.stopRemoteEventWatcher(id)
 		h.stateMu.Lock()
 		delete(h.nodeStates, id)
@@ -1182,12 +1188,15 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		baseURL = TunnelBaseURL(nodeID)
 	}
 
-	readOnly := false
-	var denyPaths []string
-	if joinRes.Ticket != nil {
-		readOnly = joinRes.Ticket.ReadOnly
-		denyPaths = append(denyPaths, joinRes.Ticket.DenyPaths...)
+	var preExisting *NodeConfig
+	if ex, ok := h.findNodeByID(nodeID); ok {
+		cp := ex
+		preExisting = &cp
+	} else if authedByTok {
+		cp := authedNode
+		preExisting = &cp
 	}
+	readOnly, denyPaths := MergeNodePolicy(preExisting, joinRes.Ticket)
 
 	cfg, err := h.store.UpsertNode(NodeConfig{
 		ID:        nodeID,
@@ -1223,7 +1232,7 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleInternalNodeEvent handles POST /api/v1/hub/internal/event pushed by registered remote nodes.
-func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request, local http.Handler) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -1255,8 +1264,21 @@ func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(ev.NodeName) != "" && nodeName == "" {
 		nodeName = strings.TrimSpace(ev.NodeName)
 	}
-	if ev.CascadeID != "" {
-		h.indexCascade(ev.CascadeID, node.ID)
+	if cid := strings.TrimSpace(ev.CascadeID); cid != "" {
+		if !h.authorizeEventCascadeClaim(r.Context(), local, cid, node) {
+			slog.Warn("[Hub] Blocked cross-node cascade claim in internal event", "cascade_id", cid, "claiming_node", node.ID)
+			writeJSONError(w, http.StatusConflict, "cascade belongs to another node")
+			return
+		}
+	}
+	if ev.Type == "live_activity" && ev.Details != nil {
+		if dcid := strings.TrimSpace(ev.Details.CascadeID); dcid != "" && dcid != strings.TrimSpace(ev.CascadeID) {
+			if !h.authorizeEventCascadeClaim(r.Context(), local, dcid, node) {
+				slog.Warn("[Hub] Blocked cross-node live_activity cascade claim in internal event", "cascade_id", dcid, "claiming_node", node.ID)
+				writeJSONError(w, http.StatusConflict, "cascade belongs to another node")
+				return
+			}
+		}
 	}
 
 	switch ev.Type {
@@ -1317,9 +1339,6 @@ func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request) {
 
 	case "live_activity":
 		if ev.Details != nil {
-			if ev.Details.CascadeID != "" {
-				h.indexCascade(ev.Details.CascadeID, node.ID)
-			}
 			if h.opts.Notifier != nil && h.opts.Notifier.LiveActivity() != nil {
 				d := *ev.Details
 				prefix := "[" + nodeName + "] "
@@ -1631,6 +1650,24 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	reportedBy := make(map[string]map[string]bool)
+	okNodes := make(map[string]bool, len(results))
+	for _, res := range results {
+		if !res.ok {
+			continue
+		}
+		okNodes[res.nodeID] = true
+		for cid, summary := range res.summaries {
+			if summary == nil {
+				continue
+			}
+			if reportedBy[cid] == nil {
+				reportedBy[cid] = make(map[string]bool)
+			}
+			reportedBy[cid][res.nodeID] = true
+		}
+	}
+
 	merged := make(map[string]map[string]any)
 	for _, res := range results {
 		if !res.ok {
@@ -1640,13 +1677,16 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 			if summary == nil {
 				continue
 			}
+			if !h.canIndexCascadeFromSweep(cid, res.nodeID, reportedBy[cid], okNodes) {
+				continue
+			}
 			h.indexCascade(cid, res.nodeID)
 			// Also index parent/root cascade IDs and workspaces for Phase 2 routing
 			if meta, ok := summary["trajectoryMetadata"].(map[string]any); ok {
-				if p, _ := meta["parentConversationId"].(string); p != "" {
+				if p, _ := meta["parentConversationId"].(string); p != "" && h.canIndexCascadeFromSweep(p, res.nodeID, reportedBy[p], okNodes) {
 					h.indexCascade(p, res.nodeID)
 				}
-				if root, _ := meta["rootConversationId"].(string); root != "" {
+				if root, _ := meta["rootConversationId"].(string); root != "" && h.canIndexCascadeFromSweep(root, res.nodeID, reportedBy[root], okNodes) {
 					h.indexCascade(root, res.nodeID)
 				}
 				if pid, _ := meta["projectId"].(string); pid != "" {
@@ -1917,7 +1957,15 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 
 func (h *Hub) refreshCascadeIndexQuick(ctx context.Context) {
 	nodes := h.filteredRemoteNodes()
-	var wg sync.WaitGroup
+	type quickRes struct {
+		nodeID    string
+		summaries map[string]map[string]any
+	}
+	var (
+		mu      sync.Mutex
+		results []quickRes
+		wg      sync.WaitGroup
+	)
 	for _, n := range nodes {
 		if !n.Enabled {
 			continue
@@ -1943,16 +1991,36 @@ func (h *Hub) refreshCascadeIndexQuick(ctx context.Context) {
 				TrajectorySummaries map[string]map[string]any `json:"trajectorySummaries"`
 			}
 			if json.Unmarshal(body, &env) == nil {
-				for cid, sum := range env.TrajectorySummaries {
-					h.indexCascade(cid, node.ID)
-					if h.ext != nil {
-						h.ext.indexCascadeWorkspaces(cid, extractWorkspacesFromSummaryMap(sum)...)
-					}
-				}
+				mu.Lock()
+				results = append(results, quickRes{nodeID: node.ID, summaries: env.TrajectorySummaries})
+				mu.Unlock()
 			}
 		}(n, client, timeout)
 	}
 	wg.Wait()
+
+	reportedBy := make(map[string]map[string]bool)
+	okNodes := make(map[string]bool, len(results))
+	for _, res := range results {
+		okNodes[res.nodeID] = true
+		for cid := range res.summaries {
+			if reportedBy[cid] == nil {
+				reportedBy[cid] = make(map[string]bool)
+			}
+			reportedBy[cid][res.nodeID] = true
+		}
+	}
+	for _, res := range results {
+		for cid, sum := range res.summaries {
+			if !h.canIndexCascadeFromSweep(cid, res.nodeID, reportedBy[cid], okNodes) {
+				continue
+			}
+			h.indexCascade(cid, res.nodeID)
+			if h.ext != nil {
+				h.ext.indexCascadeWorkspaces(cid, extractWorkspacesFromSummaryMap(sum)...)
+			}
+		}
+	}
 }
 
 func isReadOnlyHubRPC(path string) bool {

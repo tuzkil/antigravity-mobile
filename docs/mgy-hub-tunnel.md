@@ -245,6 +245,7 @@ mgy hub enroll -name Prod-Readonly -readonly -deny "/Users/alice/.ssh,/home/depl
 - **每节点独立随机 `node_token`**：Hub 为每个通过 `/api/v1/hub/tunnel` 或 `/api/v1/hub/register` 接入的节点签发高熵随机令牌（`mgy_ntok_...`），不再与集群 `MGY_HUB_SECRET` 绑定；老版本基于 `MGY_HUB_SECRET` 派生的 `mgy_node_...` 令牌在重连时会自动平滑轮换为随机令牌。
 - **一次性短时入网令牌（推荐）**：在公网多机环境建议用 `mgy hub enroll` 签发 15 分钟有效、用完即毁的 `mgy_enroll_...` 令牌接入新工作站，无需在工作站落盘集群密钥；公网反代入口默认禁止 6 位 `JoinCode` 入网。
 - **严格身份隔离**：节点自己的 `node_token` 在 Hub 上仅能访问 `/api/v1/hub/internal/event`（且强校验 `node_id` 一致），绝不可充当手机客户端凭据读取其他节点。
+- **老集群彻底撤销旧派生令牌**：若从 `v1.3.0-hub.1` 升级且怀疑旧 `MGY_HUB_SECRET` 曾经外泄，请先更换新的 `MGY_HUB_SECRET`、在 Hub 上执行 `mgy hub revoke-legacy`（可加 `-all` 撤销全部节点令牌，保留节点 `read_only`/`deny_paths` 策略），并在 `hub.env` 中设置 `MGY_HUB_DISABLE_LEGACY_TOKENS=1`，随后用 `mgy hub enroll -id <node_id>` 逐台重新登记工作站（工作站端也支持 `-id <node_id>` 显式指定 ID）。
 - 如果某台电脑重装系统或手动清空了 `hub_node.json`，想继续沿用旧 `node_id`，请先在 Hub 侧移除旧节点记录（`mgy hub remove <node_id>`），再重新签发一次性令牌接入。
 
 ### 4. 常用运维命令
@@ -252,6 +253,8 @@ mgy hub enroll -name Prod-Readonly -readonly -deny "/Users/alice/.ssh,/home/depl
 mgy hub status                 # 查看集群状态、节点在线情况与隧道状态
 mgy hub scan                   # 主动扫描同局域网普通 mgy 设备
 mgy hub pair <目标>            # 局域网 6 位确认码热配对
+mgy hub enroll [-id ID]        # 签发短时一次性入网令牌
+mgy hub revoke-legacy [-all]   # 吊销旧版派生令牌并保留节点权限策略
 mgy hub filter <节点名|all>    # 切换或重置 Hub 聚合视角
 mgy hub remove <node_id>       # 移除失效或重建前的节点
 mgy pair                       # 生成手机配对二维码

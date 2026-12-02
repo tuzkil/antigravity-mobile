@@ -162,17 +162,17 @@ mgy pair         # モバイルアプリ用のワンタイム QR コードを表
 - **読み取り／書き込みの既定ノード分離**：
   - `-readonly-default <node>`（環境変数 `MGY_HUB_READONLY_DEFAULT`）：コンテキスト未指定の読み取り系 API の既定転送先ノード
   - `-write-default <node>`（環境変数 `MGY_HUB_WRITE_DEFAULT`）：コンテキスト未指定の書き込み／新規作成系 API の既定転送先ノード（`read_only` ノードは選択されません）
-- **ノード独立トークンと権限分離**：各ノードには `MGY_HUB_SECRET` から独立したランダム `node_token`（`mgy_ntok_...`）が発行され、旧式の派生トークンは再接続時に自動ローテーションされます。ノードトークンは Hub 上で `/api/v1/hub/internal/event` のみに制限され、モバイルクライアント資格情報としては一切使用できません。公開リバースプロキシ経由の 6 桁確認コード登録は既定で拒否されます。
+- **ノード独立トークンと権限分離**：各ノードには `MGY_HUB_SECRET` から独立したランダム `node_token`（`mgy_ntok_...`）が発行され、旧式の派生トークンは再接続時に自動ローテーションされます。`v1.3.0-hub.1` からの移行や共有シークレット漏洩が懸念される場合は、`MGY_HUB_SECRET` を更新し `mgy hub revoke-legacy`（全失効は `-all`）を実行した上で `MGY_HUB_DISABLE_LEGACY_TOKENS=1` を有効にし、`mgy hub enroll -id <node_id>` で各ノードを再登録してください。ノードトークンは Hub 上で `/api/v1/hub/internal/event` のみに制限され、他ノードの会話ルート乗っ取りも遮断されます。公開リバースプロキシ経由の 6 桁確認コード登録は既定で拒否されます。
 
 ---
 
 ## 5. セキュリティ強化まとめ
 
 - **`HandleTunnel`（`/api/v1/hub/tunnel`）**：IP 単位レート制限（`30/min`）、認証失敗の指数バックオフロックアウト（`429` + `Retry-After`）、ブラウザ `Origin` / `Sec-Fetch-*` 拒否（`403`）、WebSocket フレーム上限 `4 MiB`、独立ランダム `node_token` による乗っ取り防止（`409`）、無効化ノード遮断（`403`）、公開リバースプロキシでの 6 桁コード拒否。
-- **`handleNodeRegister`（`/api/v1/hub/register`）**：LAN ノード向けの `registerRL` 制限と LAN 境界チェックを維持しつつ、`transport == "tunnel"` の公開リバースプロキシ経由登録はワンタイム登録トークンまたは厳格認証通過後のみ許可。
-- **`deny_paths` の二重適用**：Hub 側（リクエスト検証＋検索結果フィルタ）と対象ノード側（ファイル探索・コード検索・`@` メンション・ディレクトリ参照・ファイル読み込み＋シンボリックリンク解決）の両方で禁止サブディレクトリを遮断。
+- **`handleNodeRegister`（`/api/v1/hub/register`）**：LAN ノード向けの `registerRL` 制限と LAN 境界チェックを維持しつつ、`transport == "tunnel"` の公開リバースプロキシ経由登録はワンタイム登録トークンまたは厳格認証通過後のみ許可し、事前設定とチケットの `deny_paths` / `read_only` をトンネル登録と同一ロジックで統合。
+- **`deny_paths` の二重適用**：Hub 側（リクエスト検証＋検索結果フィルタ）と対象ノード側（ファイル探索・コード検索・`@` メンション・ディレクトリ参照・ファイル読み込み・Git 操作 `status`/`commit`/`push`/`discard`＋シンボリックリンク解決）の両方で禁止サブディレクトリを遮断。
 - **E2EE 強制（`MGY_FORCE_E2EE=1`）**：モバイルクライアント通信をすべて E2EE で保護しつつ、内部の `/api/v1/hub/{register,tunnel,internal/event}` 経路は正常稼働を維持。
-- **本番運用チェックリスト**：Hub は `127.0.0.1:58900` にバインドして TLS リバースプロキシ配下へ配置、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` を有効化、`hub.env` はリポジトリ／Docker ビルドコンテキスト外へ配置（`chmod 600`）、ワークステーション追加は `mgy hub enroll` を利用、重要ホストには `read_only` / `deny_paths` を適用。
+- **本番運用チェックリスト**：Hub は `127.0.0.1:58900` にバインドして TLS リバースプロキシ配下へ配置、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` と `MGY_HUB_DISABLE_LEGACY_TOKENS=1` を有効化、`hub.env` はリポジトリ／Docker ビルドコンテキスト外へ配置（`chmod 600`）、ワークステーション追加は `mgy hub enroll` を利用、重要ホストには `read_only` / `deny_paths` を適用。
 
 ---
 

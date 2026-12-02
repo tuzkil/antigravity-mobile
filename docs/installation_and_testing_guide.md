@@ -25,20 +25,14 @@
 
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
-# 国内网络加速一键安装（免代理，默认推荐）
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
-
-# 海外或已配置终端代理用户（GitHub 官方源）
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+# GitHub 官方固定版本标签（推荐，脚本内置 SHA-256 强校验与下载镜像回退）
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell / Windows Terminal)
 ```powershell
-# 国内网络加速一键安装
-irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
-
-# 海外或已配置终端代理用户（GitHub 官方源）
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
+# GitHub 官方固定版本标签（推荐，脚本内置 SHA-256 强校验与下载镜像回退）
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
 ```
 
 #### 🔄 已安装用户一键自更新
@@ -134,7 +128,7 @@ flowchart TD
 ### 场景一：在线安装与版本验收
 ```bash
 rm -f ~/.local/bin/mgy
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 which mgy
 mgy version   # 预期输出 1.3.0（或当前最新正式版）
 ```
@@ -180,20 +174,14 @@ mgy service uninstall      # 停止并卸载后台服务
 
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
-# 国内网络加速
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.sh | bash
-
-# GitHub 官方源
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.sh | bash
+# GitHub 官方固定版本标签
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell)
 ```powershell
-# 国内网络加速
-irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.ps1 | iex
-
-# GitHub 官方源
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.ps1 | iex
+# GitHub 官方固定版本标签
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
 ```
 
 ### 方法 B：使用本地卸载脚本与保留选项

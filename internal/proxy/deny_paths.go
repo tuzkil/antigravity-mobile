@@ -161,6 +161,8 @@ func expandNormalizedDenyPaths(raw []string) []string {
 		}
 		if resolved, err := filepath.EvalSymlinks(fsPath); err == nil && resolved != "" {
 			add(resolved)
+		} else if prefixResolved := evalSymlinksExistingPrefix(fsPath); prefixResolved != "" && prefixResolved != fsPath {
+			add(prefixResolved)
 		}
 	}
 	return out
@@ -178,6 +180,10 @@ func IsPathDenied(denyPaths []string, candidate string) bool {
 	}
 	if resolved, err := filepath.EvalSymlinks(fsPath); err == nil && resolved != "" {
 		if rn := normalizeDenyPath(resolved); rn != "" && rn != candidates[0] {
+			candidates = append(candidates, rn)
+		}
+	} else if prefixResolved := evalSymlinksExistingPrefix(fsPath); prefixResolved != "" && prefixResolved != fsPath {
+		if rn := normalizeDenyPath(prefixResolved); rn != "" && rn != candidates[0] {
 			candidates = append(candidates, rn)
 		}
 	}

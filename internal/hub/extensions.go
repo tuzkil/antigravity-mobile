@@ -762,6 +762,158 @@ func (h *Hub) probeHiddenCascadeNode(ctx context.Context, cascadeID string) (str
 	return nid, true
 }
 
+// probeRemoteNodeOwnsCascade authoritatively checks whether a specific remote node owns cascadeID.
+// Returns (owns, reachable). If the node is offline/unreachable or errors on GetAllCascadeTrajectories,
+// reachable is false so callers never evict an offline node's persisted route.
+func (h *Hub) probeRemoteNodeOwnsCascade(ctx context.Context, node NodeConfig, cascadeID string) (owns bool, reachable bool) {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" || !node.Enabled {
+		return false, false
+	}
+	client, timeout, ok := h.cascadeProbeClientAndTimeout(node, h.probeTimeout)
+	if !ok || client == nil {
+		return false, false
+	}
+	listCtx, listCancel := context.WithTimeout(ctx, timeout)
+	defer listCancel()
+	code, _, body, err := h.doNodeRequest(
+		listCtx, client, node, http.MethodPost,
+		"/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories",
+		"", []byte("{}"), "application/json",
+	)
+	if err != nil || code != http.StatusOK {
+		return false, false
+	}
+	var env struct {
+		TrajectorySummaries map[string]map[string]any `json:"trajectorySummaries"`
+	}
+	if json.Unmarshal(body, &env) == nil && env.TrajectorySummaries != nil {
+		if _, found := env.TrajectorySummaries[cid]; found {
+			return true, true
+		}
+	}
+
+	// Also check GetCascadeTrajectory for hidden subagents absent from GetAllCascadeTrajectories.
+	reqBody, _ := json.Marshal(map[string]any{"cascadeId": cid})
+	getCtx, getCancel := context.WithTimeout(ctx, timeout)
+	defer getCancel()
+	gCode, _, gBody, gErr := h.doNodeRequest(
+		getCtx, client, node, http.MethodPost,
+		"/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory",
+		"", reqBody, "application/json",
+	)
+	if gErr == nil && gCode == http.StatusOK && len(bytes.TrimSpace(gBody)) > 2 {
+		var parsed map[string]any
+		if json.Unmarshal(gBody, &parsed) == nil && parsed["trajectory"] != nil {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// authorizeEventCascadeClaim verifies whether claimingNode may claim/index cascadeID from an
+// internal node event without hijacking another node's active or offline persisted cascade route.
+func (h *Hub) authorizeEventCascadeClaim(ctx context.Context, local http.Handler, cascadeID string, claimingNode NodeConfig) bool {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" {
+		return true
+	}
+	prevOwner, exists := h.lookupCascadeNode(cid)
+	if exists && strings.EqualFold(prevOwner, claimingNode.ID) {
+		return true
+	}
+	if exists {
+		// Conflict: cascadeID is currently mapped to a different node.
+		if prevOwner == LocalNodeID {
+			if !h.opts.Headless {
+				if local == nil || h.probeLocalCascade(ctx, local, cid) {
+					return false
+				}
+			}
+			claimOwns, _ := h.probeRemoteNodeOwnsCascade(ctx, claimingNode, cid)
+			if !claimOwns {
+				return false
+			}
+			h.indexCascade(cid, claimingNode.ID)
+			return true
+		}
+		if prevNode, stillExists := h.store.GetNode(prevOwner); stillExists && prevNode.Enabled {
+			prevOwns, prevReachable := h.probeRemoteNodeOwnsCascade(ctx, prevNode, cid)
+			if !prevReachable || prevOwns {
+				return false
+			}
+			claimOwns, _ := h.probeRemoteNodeOwnsCascade(ctx, claimingNode, cid)
+			if !claimOwns {
+				return false
+			}
+			h.indexCascade(cid, claimingNode.ID)
+			return true
+		}
+	}
+
+	// Unindexed (or previous owner was removed/disabled): verify neither local nor any other online node owns cid.
+	if !h.opts.Headless && local != nil && h.probeLocalCascade(ctx, local, cid) {
+		h.indexCascade(cid, LocalNodeID)
+		return false
+	}
+	otherNodes := h.store.ListNodes()
+	var peers []NodeConfig
+	for _, n := range otherNodes {
+		if n.Enabled && !strings.EqualFold(n.ID, claimingNode.ID) {
+			peers = append(peers, n)
+		}
+	}
+	if len(peers) > 0 {
+		probeCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		hitCh := make(chan string, 1)
+		var wg sync.WaitGroup
+		for _, peer := range peers {
+			wg.Add(1)
+			go func(p NodeConfig) {
+				defer wg.Done()
+				if owns, _ := h.probeRemoteNodeOwnsCascade(probeCtx, p, cid); owns {
+					select {
+					case hitCh <- p.ID:
+						cancel()
+					default:
+					}
+				}
+			}(peer)
+		}
+		go func() {
+			wg.Wait()
+			close(hitCh)
+		}()
+		if otherID, found := <-hitCh; found && otherID != "" {
+			h.indexCascade(cid, otherID)
+			return false
+		}
+	}
+	h.indexCascade(cid, claimingNode.ID)
+	return true
+}
+
+// canIndexCascadeFromSweep prevents a listing sweep from clobbering an existing cascade owner
+// when that owner also reported the cascade or is an enabled node that was offline during the sweep.
+func (h *Hub) canIndexCascadeFromSweep(cid, candidateNodeID string, reportedBy map[string]bool, okNodes map[string]bool) bool {
+	prevOwner, exists := h.lookupCascadeNode(cid)
+	if !exists || strings.EqualFold(prevOwner, candidateNodeID) {
+		return true
+	}
+	if reportedBy[prevOwner] {
+		return false
+	}
+	if prevOwner == LocalNodeID {
+		return h.opts.Headless || okNodes[LocalNodeID]
+	}
+	if prevNode, stillExists := h.store.GetNode(prevOwner); stillExists && prevNode.Enabled {
+		// Only allow reassignment if prevOwner responded cleanly during this sweep without cid.
+		return okNodes[prevOwner]
+	}
+	return true
+}
+
 // =========================================================================
 // Pluggable Layer-2 Route Dispatcher
 // =========================================================================
@@ -1795,7 +1947,7 @@ func (h *Hub) prepareRegisteredNodeCredentials(nodeID, reqToken, transport strin
 			return "", "", http.StatusConflict, fmt.Errorf("node_id already registered; matching node_token required")
 		}
 		outTok := existing.Token
-		if !existing.Static && IsLegacyDerivedNodeToken(outTok, h.store.Secret(), existing.ID) {
+		if IsLegacyDerivedNodeToken(outTok, h.store.Secret(), existing.ID) {
 			outTok = MintRandomNodeToken()
 			slog.Info("[Hub] Rotated legacy derived node token on register", "node_id", existing.ID)
 		}
@@ -1862,6 +2014,50 @@ func (h *Hub) handleHubEnroll(w http.ResponseWriter, r *http.Request) {
 		"read_only":  ticket.ReadOnly,
 		"deny_paths": ticket.DenyPaths,
 		"expires_at": ticket.ExpiresAt,
+	})
+}
+
+// handleHubRevokeLegacy handles POST /gateway/hub/revoke-legacy (local admin only) to revoke
+// legacy derived node tokens (or all node tokens when {"all": true}) while preserving node policies.
+func (h *Hub) handleHubRevokeLegacy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !isLocalAdminCaller(r) {
+		writeJSONError(w, http.StatusForbidden, "forbidden: local admin required")
+		return
+	}
+	var req struct {
+		All bool `json:"all"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && err != io.EOF {
+			writeJSONError(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+	}
+	revoked, err := h.store.RevokeLegacyNodeTokens(req.All)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("revoke tokens failed: %v", err))
+		return
+	}
+	ids := make([]string, 0, len(revoked))
+	for _, n := range revoked {
+		ids = append(ids, n.ID)
+		if h.tunnels != nil {
+			h.tunnels.Disconnect(n.ID)
+		}
+		h.stopRemoteEventWatcher(n.ID)
+	}
+	if len(ids) > 0 {
+		h.BumpEvents()
+		slog.Info("[Hub] Revoked node tokens", "all", req.All, "count", len(ids), "node_ids", ids)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      "ok",
+		"revoked_ids": ids,
+		"count":       len(ids),
 	})
 }
 

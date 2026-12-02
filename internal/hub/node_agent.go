@@ -21,6 +21,7 @@ import (
 // NodeAgentOptions configures a LAN mgy gateway (standalone or dedicated `mgy node`) participating in Hub discovery/pairing.
 type NodeAgentOptions struct {
 	DataDir              string
+	NodeID               string // optional explicit node ID (overrides auto-generated local ID)
 	NodeName             string
 	HTTPPort             int
 	AdvertiseBaseURL     string // optional explicit LAN URL (e.g. "http://192.168.50.12:58900")
@@ -53,6 +54,7 @@ type NodeAgent struct {
 	mu             sync.RWMutex
 	creds          NodeCredentials
 	hubURL         string
+	pinnedHubURL   string // non-empty when HubURL was explicitly configured via -hub / MGY_HUB_URL
 	nodeToken      string
 	prevNodeToken  string
 	prevTokenUntil time.Time
@@ -74,15 +76,23 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 		return nil, err
 	}
 	changed := false
+	if explicitID := SanitizeNodeID(opts.NodeID); explicitID != "" && !strings.EqualFold(explicitID, LocalNodeID) && creds.NodeID != explicitID {
+		creds.NodeID = explicitID
+		changed = true
+	}
 	if name := strings.TrimSpace(opts.NodeName); name != "" && creds.NodeName != name {
 		creds.NodeName = name
 		changed = true
 	}
 	enrollTok := strings.TrimSpace(opts.EnrollToken)
+	pinnedHub := ""
 	if !opts.PassiveStandalone {
-		if hubURL := NormalizeHubHTTPURL(opts.HubURL); hubURL != "" && creds.HubURL != hubURL {
-			creds.HubURL = hubURL
-			changed = true
+		if hubURL := NormalizeHubHTTPURL(opts.HubURL); hubURL != "" {
+			pinnedHub = hubURL
+			if creds.HubURL != hubURL {
+				creds.HubURL = hubURL
+				changed = true
+			}
 		}
 		if sec := strings.TrimSpace(opts.HubSecret); sec != "" {
 			if IsEnrollToken(sec) {
@@ -122,13 +132,14 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 	}
 
 	a := &NodeAgent{
-		opts:        opts,
-		client:      client,
-		creds:       creds,
-		enrollToken: enrollTok,
-		links:       linkMap,
-		challenges:  make(map[string]*hubPairChallenge),
-		pairLimiter: newSlidingRateLimiter(),
+		opts:         opts,
+		client:       client,
+		creds:        creds,
+		pinnedHubURL: pinnedHub,
+		enrollToken:  enrollTok,
+		links:        linkMap,
+		challenges:   make(map[string]*hubPairChallenge),
+		pairLimiter:  newSlidingRateLimiter(),
 	}
 	if !opts.PassiveStandalone {
 		a.hubURL = creds.HubURL
@@ -235,20 +246,41 @@ func (a *NodeAgent) Start(ctx context.Context) {
 			modeStr = "standalone"
 			clusterSecret = "" // standalone hosts require explicit secondary confirmation code; never auto-join
 		} else {
+			if a.pinnedHubURL != "" || a.shouldUseTunnel() {
+				// Never advertise cluster secret fingerprint over UDP LAN when pinned to an explicit Hub or tunnel.
+				clusterSecret = ""
+			}
 			onHubFound = func(hubURL, hubName string) {
-				if hubURL == "" {
+				discURL := NormalizeHubHTTPURL(hubURL)
+				if discURL == "" {
+					return
+				}
+				// Security: when an explicit -hub URL is configured (or tunnel mode is active),
+				// strictly lock credential transmission to that Hub and ignore rogue LAN discoveries.
+				if a.pinnedHubURL != "" && discURL != a.pinnedHubURL {
+					slog.Debug("[HubNode] Ignoring LAN-discovered Hub because target Hub URL is pinned",
+						"discovered", discURL, "pinned", a.pinnedHubURL)
+					return
+				}
+				if a.shouldUseTunnel() {
 					return
 				}
 				a.mu.Lock()
+				if a.hubURL != "" && NormalizeHubHTTPURL(a.hubURL) != discURL {
+					a.mu.Unlock()
+					slog.Debug("[HubNode] Ignoring LAN-discovered Hub because node is already bound to another Hub",
+						"discovered", discURL, "bound", a.hubURL)
+					return
+				}
 				needRegister := a.hubURL == "" || !a.joined
 				if a.hubURL == "" {
-					a.hubURL = hubURL
+					a.hubURL = discURL
 				}
 				a.mu.Unlock()
 				if needRegister {
 					go func() {
-						if err := a.RegisterWithHub(ctx, hubURL); err != nil {
-							slog.Debug("[HubNode] Auto-register with discovered Hub deferred", "hub", hubURL, "err", err)
+						if err := a.RegisterWithHub(ctx, discURL); err != nil {
+							slog.Debug("[HubNode] Auto-register with discovered Hub deferred", "hub", discURL, "err", err)
 						}
 					}()
 				}
@@ -313,6 +345,9 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 	if hubURL == "" {
 		return fmt.Errorf("hub url is required")
 	}
+	if a.pinnedHubURL != "" && hubURL != a.pinnedHubURL {
+		return fmt.Errorf("refusing to send node credentials to unconfigured hub %s (pinned to %s)", hubURL, a.pinnedHubURL)
+	}
 
 	a.mu.RLock()
 	creds := a.creds
@@ -326,7 +361,10 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 		secret = ""
 	}
 	code := strings.TrimSpace(a.opts.JoinCode)
-	curToken := a.nodeToken
+	curToken := ""
+	if creds.HubURL == "" || NormalizeHubHTTPURL(creds.HubURL) == hubURL {
+		curToken = a.nodeToken
+	}
 	a.mu.RUnlock()
 
 	if secret == "" && code == "" && enroll == "" && curToken == "" {

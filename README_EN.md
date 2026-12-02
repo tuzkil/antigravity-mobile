@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-   <b>Enhanced Releases</b>: <a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.3)</a> &nbsp;·&nbsp; <b>Full Guides</b>: <a href="docs/mgy-hub-tunnel_en.md">English</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>Templates</b>: <a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>Official iOS App</b>: <a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>Upstream</b>: <a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>Enhanced Releases</b>: <a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.4)</a> &nbsp;·&nbsp; <b>Full Guides</b>: <a href="docs/mgy-hub-tunnel_en.md">English</a> / <a href="docs/mgy-hub-tunnel.md">简体中文</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>Templates</b>: <a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>Official iOS App</b>: <a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>Upstream</b>: <a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
@@ -91,12 +91,12 @@ Supports **macOS (Apple Silicon / Intel / Universal)**, **Linux (amd64 / arm64 /
 
 **macOS / Linux / Windows (Git Bash):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -106,7 +106,7 @@ irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scr
 
 ```bash
 # 1) Download and inspect the pinned install script before running
-curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh
 less install.sh && bash install.sh
 
 # 2) Or download release archive + checksums.txt from Releases and verify SHA-256:
@@ -339,13 +339,13 @@ mgy help             # Show full command list and startup options
 <summary>🗑️ Completely Uninstall Gateway & Clean Configurations</summary>
 
 ```bash
-# macOS / Linux / Git Bash
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.sh | bash
+# macOS / Linux / Git Bash (pinned release tag)
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
 ```
 
 ```powershell
-# Windows PowerShell
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.ps1 | iex
+# Windows PowerShell (pinned release tag)
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
 ```
 *(Supports `--keep-config` to preserve configuration or `--keep-cf` to preserve Cloudflare engine)*
 </details>

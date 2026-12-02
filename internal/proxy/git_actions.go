@@ -132,7 +132,54 @@ func gitStatusCached(ctx context.Context, repoRoot string, forceRefresh bool) (*
 	return cloneGitStatusResponse(*res), nil
 }
 
-var errNotGitRepo = errors.New("该会话的工作区不是 Git 仓库")
+var (
+	errNotGitRepo    = errors.New("该会话的工作区不是 Git 仓库")
+	errGitPathDenied = errors.New("access to path denied by node policy")
+)
+
+func isGitRelPathDenied(denyPaths []string, repoRoot, rel string) bool {
+	if len(denyPaths) == 0 {
+		return false
+	}
+	cleanRel := strings.TrimSpace(rel)
+	if cleanRel == "" {
+		return false
+	}
+	full := filepath.Join(repoRoot, filepath.FromSlash(cleanRel))
+	if IsPathDenied(denyPaths, full) {
+		return true
+	}
+	if abs := resolveRepoSubpath(repoRoot, cleanRel); abs != "" && abs != full {
+		if IsPathDenied(denyPaths, abs) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterGitStatusByDenyPaths(ctx context.Context, repoRoot string, st *GitStatusResponse) (*GitStatusResponse, int, error) {
+	if IsPathDeniedInContext(ctx, repoRoot) {
+		return nil, 0, errGitPathDenied
+	}
+	denyPaths := DenyPathsFromContext(ctx)
+	if len(denyPaths) == 0 || st == nil {
+		return st, 0, nil
+	}
+	out := cloneGitStatusResponse(*st)
+	filtered := make([]GitFileStatus, 0, len(out.Files))
+	deniedCount := 0
+	for _, f := range out.Files {
+		if isGitRelPathDenied(denyPaths, repoRoot, f.Path) ||
+			(f.OrigPath != "" && isGitRelPathDenied(denyPaths, repoRoot, f.OrigPath)) {
+			deniedCount++
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	out.Files = filtered
+	out.Clean = len(filtered) == 0
+	return out, deniedCount, nil
+}
 
 // GitFileStatus is one changed path in the working tree.
 type GitFileStatus struct {
@@ -411,6 +458,9 @@ func validateGitPaths(paths []string, status *GitStatusResponse) ([]string, erro
 
 // gitCommit stages (selected or all) changes and commits them.
 func gitCommit(ctx context.Context, repoRoot, message string, paths []string) (*GitCommitResponse, error) {
+	if IsPathDeniedInContext(ctx, repoRoot) {
+		return nil, errGitPathDenied
+	}
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return nil, errors.New("提交信息不能为空")
@@ -419,11 +469,27 @@ func gitCommit(ctx context.Context, repoRoot, message string, paths []string) (*
 		return nil, errors.New("提交信息过长")
 	}
 
-	status, err := gitStatus(ctx, repoRoot)
+	denyPaths := DenyPathsFromContext(ctx)
+	if len(denyPaths) > 0 {
+		for _, raw := range paths {
+			if isGitRelPathDenied(denyPaths, repoRoot, raw) {
+				return nil, errGitPathDenied
+			}
+		}
+	}
+
+	rawStatus, err := gitStatus(ctx, repoRoot)
 	if err != nil {
 		return nil, err
 	}
+	status, deniedCount, filterErr := filterGitStatusByDenyPaths(ctx, repoRoot, rawStatus)
+	if filterErr != nil {
+		return nil, filterErr
+	}
 	if status.Clean {
+		if deniedCount > 0 {
+			return nil, errGitPathDenied
+		}
 		return nil, errors.New("没有可提交的改动")
 	}
 	for _, f := range status.Files {
@@ -435,6 +501,15 @@ func gitCommit(ctx context.Context, repoRoot, message string, paths []string) (*
 	selected, err := validateGitPaths(paths, status)
 	if err != nil {
 		return nil, err
+	}
+
+	// Security: when deny_paths is active and caller requested "commit all" (empty paths),
+	// never run repo-wide `git add -A` — explicitly enumerate only allowed changed files.
+	if len(selected) == 0 && len(denyPaths) > 0 {
+		selected = make([]string, 0, len(status.Files))
+		for _, f := range status.Files {
+			selected = append(selected, f.Path)
+		}
 	}
 
 	// 重命名要连同源路径一起提交，否则会留下一个孤立的删除。
@@ -468,6 +543,30 @@ func gitCommit(ctx context.Context, repoRoot, message string, paths []string) (*
 		selected = append(selected, renameSources...)
 	}
 
+	// Pre-commit staged-file audit: verify no staged file being committed falls under deny_paths.
+	if len(denyPaths) > 0 {
+		diffArgs := []string{"diff", "--cached", "--name-only", "-z"}
+		if len(selected) > 0 {
+			diffArgs = append(diffArgs, "--")
+			diffArgs = append(diffArgs, selected...)
+		}
+		if stagedRaw, dErr := runGit(ctx, repoRoot, gitStatusTimeout, diffArgs...); dErr == nil {
+			var deniedStaged []string
+			for _, part := range strings.Split(stagedRaw, "\x00") {
+				if part == "" {
+					continue
+				}
+				if isGitRelPathDenied(denyPaths, repoRoot, part) {
+					deniedStaged = append(deniedStaged, part)
+				}
+			}
+			if len(deniedStaged) > 0 {
+				_, _ = runGit(ctx, repoRoot, gitCommitTimeout, append([]string{"reset", "-q", "HEAD", "--"}, deniedStaged...)...)
+				return nil, errGitPathDenied
+			}
+		}
+	}
+
 	commitArgs := []string{"commit", "-m", message}
 	if len(selected) > 0 {
 		// 只提交所选文件，忽略用户之前可能已暂存的其它文件
@@ -487,12 +586,35 @@ func gitCommit(ctx context.Context, repoRoot, message string, paths []string) (*
 }
 
 func gitPush(ctx context.Context, repoRoot string) (string, error) {
+	if IsPathDeniedInContext(ctx, repoRoot) {
+		return "", errGitPathDenied
+	}
 	status, err := gitStatus(ctx, repoRoot)
 	if err != nil {
 		return "", err
 	}
 	if status.Detached {
 		return "", errors.New("当前处于游离 HEAD，无法推送")
+	}
+	if denyPaths := DenyPathsFromContext(ctx); len(denyPaths) > 0 {
+		var changedRaw string
+		var checkErr error
+		if status.Upstream != "" {
+			changedRaw, checkErr = runGit(ctx, repoRoot, gitStatusTimeout, "diff", "--name-only", "-z", status.Upstream+"..HEAD")
+		} else {
+			changedRaw, checkErr = runGit(ctx, repoRoot, gitStatusTimeout, "show", "--pretty=format:", "--name-only", "-z", "HEAD")
+		}
+		if checkErr == nil {
+			for _, part := range strings.Split(changedRaw, "\x00") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				if isGitRelPathDenied(denyPaths, repoRoot, part) {
+					return "", errGitPathDenied
+				}
+			}
+		}
 	}
 	if status.Upstream == "" {
 		if status.Branch == "" || strings.HasPrefix(status.Branch, "-") {
@@ -960,6 +1082,9 @@ func writeGitJSON(w http.ResponseWriter, v interface{}) {
 }
 
 func gitErrorStatus(err error) int {
+	if errors.Is(err, errGitPathDenied) {
+		return http.StatusForbidden
+	}
 	if errors.Is(err, errNotGitRepo) {
 		return http.StatusUnprocessableEntity
 	}
@@ -1003,6 +1128,7 @@ func (p *Proxy) resolveDraftWorkspaceRepo(ctx context.Context, rawURI string) (s
 
 // HandleGitStatus handles POST /gateway/git/status.
 func (p *Proxy) HandleGitStatus(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1051,11 +1177,20 @@ func (p *Proxy) HandleGitStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "cascadeId is required", http.StatusBadRequest)
 		return
 	}
+	if IsPathDeniedInContext(r.Context(), repo) {
+		writeJSONError(w, errGitPathDenied.Error(), http.StatusForbidden)
+		return
+	}
 
 	forceRefresh := r.URL.Query().Get("refresh") == "1"
 	st, err := gitStatusCached(r.Context(), repo, forceRefresh)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	st, _, err = filterGitStatusByDenyPaths(r.Context(), repo, st)
+	if err != nil {
+		writeJSONError(w, err.Error(), gitErrorStatus(err))
 		return
 	}
 	if port != 0 {
@@ -1069,6 +1204,7 @@ func (p *Proxy) HandleGitStatus(w http.ResponseWriter, r *http.Request) {
 
 // HandleGitCommit handles POST /gateway/git/commit (optionally followed by a push).
 func (p *Proxy) HandleGitCommit(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	var req GitCommitRequest
 	cascadeID, port, token, ok := p.decodeGitCascadeRequest(w, r, &req)
 	if !ok {
@@ -1082,7 +1218,11 @@ func (p *Proxy) HandleGitCommit(w http.ResponseWriter, r *http.Request) {
 	res, err := gitCommit(r.Context(), repo, req.Message, req.Paths)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("[Git] commit failed for cascade %s", shortCascadeID(cascadeID)), "err", err)
-		writeJSONError(w, err.Error(), http.StatusUnprocessableEntity)
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, errGitPathDenied) {
+			status = http.StatusForbidden
+		}
+		writeJSONError(w, err.Error(), status)
 		return
 	}
 	invalidateGitStatusCache(repo)
@@ -1103,6 +1243,7 @@ func (p *Proxy) HandleGitCommit(w http.ResponseWriter, r *http.Request) {
 
 // HandleGitPush handles POST /gateway/git/push.
 func (p *Proxy) HandleGitPush(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	var req gitCascadeRequest
 	cascadeID, port, token, ok := p.decodeGitCascadeRequest(w, r, &req)
 	if !ok {
@@ -1115,7 +1256,11 @@ func (p *Proxy) HandleGitPush(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := gitPush(r.Context(), repo)
 	if err != nil {
-		writeJSONError(w, err.Error(), http.StatusUnprocessableEntity)
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, errGitPathDenied) {
+			status = http.StatusForbidden
+		}
+		writeJSONError(w, err.Error(), status)
 		return
 	}
 	invalidateGitStatusCache(repo)
