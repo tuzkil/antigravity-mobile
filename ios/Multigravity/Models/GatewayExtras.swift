@@ -684,6 +684,99 @@ public enum SlashCommandFilter {
         guard !prefix.isEmpty else { return bodyText }
         return bodyText.isEmpty ? prefix : "\(prefix) \(bodyText)"
     }
+
+    public struct BtwSubmission: Equatable, Sendable {
+        public let question: String
+        public let remainingSlashCommands: [SlashCommandOption]
+
+        public init(question: String, remainingSlashCommands: [SlashCommandOption]) {
+            self.question = question
+            self.remainingSlashCommands = remainingSlashCommands
+        }
+    }
+
+    /// 提取 `/btw` 旁路快问意图与附带的其他斜杠命令（同时支持胶囊选择与手打 `/btw` / 多斜杠组合）。
+    /// 仅匹配严格命令 token（`^[A-Za-z0-9_-]+$`），确保 `/Users/foo` 等路径保留在正文里。
+    public static func extractBtwSubmission(
+        text: String,
+        selectedCommands: [SlashCommandOption],
+        availableCommands: [SlashCommandOption]
+    ) -> BtwSubmission? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSelectedBtw = selectedCommands.contains { $0.name.lowercased() == "btw" }
+
+        var remaining = Substring(trimmed)
+        var typedCommands: [SlashCommandOption] = []
+        var hasTypedBtw = false
+
+        func isValidSlashToken(_ token: String) -> Bool {
+            guard !token.isEmpty else { return false }
+            for scalar in token.unicodeScalars {
+                let v = scalar.value
+                let ok = (v >= 97 && v <= 122) || (v >= 65 && v <= 90) || (v >= 48 && v <= 57) || v == 45 || v == 95
+                if !ok { return false }
+            }
+            return true
+        }
+
+        func leadingSlashRunContainsBtw(_ cursor: Substring) -> Bool {
+            var scan = cursor
+            while scan.hasPrefix("/") {
+                let after = scan.dropFirst()
+                let tok = String(after.prefix(while: { !$0.isWhitespace }))
+                guard isValidSlashToken(tok) else { return false }
+                if tok.lowercased() == "btw" {
+                    return true
+                }
+                scan = after.dropFirst(tok.count).drop(while: { $0.isWhitespace })
+            }
+            return false
+        }
+
+        while remaining.hasPrefix("/") {
+            let afterSlash = remaining.dropFirst()
+            let token = String(afterSlash.prefix(while: { !$0.isWhitespace }))
+            guard isValidSlashToken(token) else { break }
+            let lower = token.lowercased()
+            let afterToken = afterSlash.dropFirst(token.count).drop(while: { $0.isWhitespace })
+
+            if lower == "btw" {
+                hasTypedBtw = true
+                remaining = afterToken
+                continue
+            }
+
+            if let known = availableCommands.first(where: { $0.name.lowercased() == lower }) {
+                typedCommands.append(known)
+                remaining = afterToken
+                continue
+            }
+
+            if availableCommands.isEmpty && leadingSlashRunContainsBtw(afterToken) {
+                typedCommands.append(SlashCommandOption(name: token, title: token, description: "", kind: "system"))
+                remaining = afterToken
+                continue
+            }
+            break
+        }
+
+        guard hasSelectedBtw || hasTypedBtw else {
+            return nil
+        }
+
+        var merged: [SlashCommandOption] = []
+        var seen = Set<String>()
+        for cmd in selectedCommands + typedCommands {
+            let lower = cmd.name.lowercased()
+            if lower == "btw" { continue }
+            if seen.insert(lower).inserted {
+                merged.append(cmd)
+            }
+        }
+
+        let question = String(remaining).trimmingCharacters(in: .whitespacesAndNewlines)
+        return BtwSubmission(question: question, remainingSlashCommands: merged)
+    }
 }
 
 /// 用户消息中引用的斜杠命令 / 技能（由网关从 trajectory.userInput.items 提取）。

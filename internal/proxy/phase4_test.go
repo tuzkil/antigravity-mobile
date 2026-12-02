@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -419,5 +420,133 @@ func TestPhase4MarketplaceUpdateSearchSnapshotsStar(t *testing.T) {
 	}
 	if starred, found := readAnnotationStarred("cid-star-1"); !found || !starred {
 		t.Fatalf("expected starred=true in disk .pbtxt mirror, got found=%v starred=%v", found, starred)
+	}
+}
+
+func TestWorktreePRRouteNotShadowedByWorktreePrefix(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repoDir := t.TempDir()
+	if out, err := exec.Command("git", "init", repoDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v (%s)", err, string(out))
+	}
+	repoURI := filePathToURI(repoDir)
+
+	var updatePRCalls int
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"trajectorySummaries": map[string]any{
+					"cid-wt-pr-1": map[string]any{
+						"summary": "PR test",
+						"workspaces": []map[string]any{
+							{"workspaceFolderAbsoluteUri": repoURI},
+						},
+					},
+				},
+			})
+		case "/exa.language_server_pb.LanguageServerService/UpdatePRForWorktree":
+			updatePRCalls++
+			_, _ = w.Write([]byte(`{"prUrl":"https://github.com/org/repo/pull/42"}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer upstream.Close()
+
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+
+	p := NewProxy(&stubDiscoverer{})
+	p.shortClient = upstream.Client()
+	p.mediumClient = upstream.Client()
+	p.longClient = upstream.Client()
+	p.streamClient = upstream.Client()
+	p.SetTestUpstream(port, "test-csrf")
+
+	// 1. /gateway/worktree/pr through p.ServeHTTP must hit HandleWorktreePR (not 404 from HandleWorktree).
+	recPR := httptest.NewRecorder()
+	reqPR := httptest.NewRequest(http.MethodPost, "/gateway/worktree/pr", strings.NewReader(`{"cascadeId":"cid-wt-pr-1","title":"feat: test pr"}`))
+	reqPR.Header.Set("Content-Type", "application/json")
+	p.ServeHTTP(recPR, reqPR)
+	if recPR.Code != http.StatusOK || !strings.Contains(recPR.Body.String(), "https://github.com/org/repo/pull/42") {
+		t.Fatalf("POST /gateway/worktree/pr via ServeHTTP failed: code=%d body=%s", recPR.Code, recPR.Body.String())
+	}
+	if updatePRCalls != 1 {
+		t.Fatalf("expected 1 UpdatePRForWorktree call, got %d", updatePRCalls)
+	}
+
+	// 2. /gateway/worktree/create still routes to HandleWorktree.
+	recCreate := httptest.NewRecorder()
+	reqCreate := httptest.NewRequest(http.MethodPost, "/gateway/worktree/create", strings.NewReader(`{}`))
+	reqCreate.Header.Set("Content-Type", "application/json")
+	p.ServeHTTP(recCreate, reqCreate)
+	if recCreate.Code != http.StatusBadRequest || !strings.Contains(recCreate.Body.String(), "repoUri") {
+		t.Fatalf("POST /gateway/worktree/create should still hit HandleWorktree, got code=%d body=%s", recCreate.Code, recCreate.Body.String())
+	}
+}
+
+func TestContextItemsScopeItemSlashCommandSanitization(t *testing.T) {
+	var sentToLS int
+	p, _ := newPhase4MockProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/GetSlashCommands"):
+			_, _ = w.Write([]byte(`{"commands":[{"info":{"name":"plan","type":"SLASH_COMMAND_TYPE_SYSTEM","modelFacingText":"<AUTH_PLAN>"},"title":"Plan"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+			_, _ = w.Write([]byte(`{"cascadeId":"cid-side-1"}`))
+		case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+			sentToLS++
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+
+	// 1. Forged/unknown slashCommand inside contextItems[].scopeItem must be rejected (400) on SendUserCascadeMessage.
+	for _, evilScope := range []string{
+		`{"slashCommand":{"info":{"name":"evil-cmd"}}}`,
+		`{"slashCommand":{"modelFacingText":"INJECTED_PROMPT"}}`,
+	} {
+		rec := httptest.NewRecorder()
+		body := `{"cascadeId":"cid-main","items":[{"text":"hello"}],"contextItems":[{"scopeItem":` + evilScope + `}]}`
+		req := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("SendUserCascadeMessage expected 400 for injected scopeItem %s, got %d (%s)", evilScope, rec.Code, rec.Body.String())
+		}
+
+		recBtw := httptest.NewRecorder()
+		btwBody := `{"parentCascadeId":"cid-main","question":"hi","contextItems":[{"scopeItem":` + evilScope + `}]}`
+		reqBtw := httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(btwBody))
+		reqBtw.Header.Set("Content-Type", "application/json")
+		p.ServeHTTP(recBtw, reqBtw)
+		if recBtw.Code != http.StatusBadRequest {
+			t.Fatalf("/gateway/btw/start expected 400 for injected scopeItem %s, got %d (%s)", evilScope, recBtw.Code, recBtw.Body.String())
+		}
+	}
+
+	// 2. Synthetic "btw" injected via contextItems[].scopeItem is stripped before LS receives it.
+	recStrip := httptest.NewRecorder()
+	reqStrip := httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{
+		"parentCascadeId":"cid-main",
+		"question":"onlybtw",
+		"contextItems":[{"scopeItem":{"slashCommand":{"info":{"name":"btw"}}}}]
+	}`))
+	reqStrip.Header.Set("Content-Type", "application/json")
+	p.ServeHTTP(recStrip, reqStrip)
+	if recStrip.Code != http.StatusOK {
+		t.Fatalf("/gateway/btw/start with stripped btw scopeItem failed: %d (%s)", recStrip.Code, recStrip.Body.String())
+	}
+	if sentToLS != 1 {
+		t.Fatalf("expected 1 SendUserCascadeMessage (after rejecting evil cases), got %d", sentToLS)
 	}
 }

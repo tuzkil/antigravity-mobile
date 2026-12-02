@@ -105,9 +105,10 @@ func TestClearTrajectoryCacheDiscardsInFlightFetch(t *testing.T) {
 
 	// Wait until the first fetch is in flight, then invalidate.
 	deadline := time.Now().Add(2 * time.Second)
+	flightKey := trajFlightKey(port, cid)
 	for {
 		trajFlights.mu.Lock()
-		_, inFlight := trajFlights.calls[cid]
+		_, inFlight := trajFlights.calls[flightKey]
 		trajFlights.mu.Unlock()
 		if inFlight {
 			break
@@ -120,7 +121,7 @@ func TestClearTrajectoryCacheDiscardsInFlightFetch(t *testing.T) {
 	ClearTrajectoryCache(cid)
 
 	trajFlights.mu.Lock()
-	_, stillJoinable := trajFlights.calls[cid]
+	_, stillJoinable := trajFlights.calls[flightKey]
 	trajFlights.mu.Unlock()
 	if stillJoinable {
 		t.Fatal("in-flight fetch should be forgotten after ClearTrajectoryCache")
@@ -258,5 +259,109 @@ func TestStreamTouchForcesFreshFetchOnIdleStream(t *testing.T) {
 	}
 	if upd.TotalMessages != 3 {
 		t.Fatalf("expected 3 messages after touch wakeup, got %d", upd.TotalMessages)
+	}
+}
+
+func TestTrajFlightsMultiPortNoCollision(t *testing.T) {
+	const cid = "cascade-multiport-test"
+	defer ClearTrajectoryCache(cid)
+
+	slowStarted := make(chan struct{})
+	slowRelease := make(chan struct{})
+	slowUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(slowStarted)
+		<-slowRelease
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"cascadeId":"` + cid + `","summary":"slow-node"}}`))
+	}))
+	defer slowUpstream.Close()
+
+	fastUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"cascadeId":"` + cid + `","summary":"fast-node"}}`))
+	}))
+	defer fastUpstream.Close()
+
+	pSlow := NewProxy(inspector.NewInspector(5 * time.Second))
+	pFast := NewProxy(inspector.NewInspector(5 * time.Second))
+	slowPort := slowUpstream.Listener.Addr().(*net.TCPAddr).Port
+	fastPort := fastUpstream.Listener.Addr().(*net.TCPAddr).Port
+
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := pSlow.fetchUpstreamTrajectoryWithMaxAgeContext(context.Background(), cid, slowPort, "", 0)
+		slowDone <- err
+	}()
+	<-slowStarted
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	fastResp, err := pFast.fetchUpstreamTrajectoryWithMaxAgeContext(ctx, cid, fastPort, "", 0)
+	if err != nil {
+		close(slowRelease)
+		t.Fatalf("fast proxy blocked or failed on slow port flight: %v", err)
+	}
+	if fastResp.Trajectory.Summary != "fast-node" {
+		close(slowRelease)
+		t.Fatalf("expected fast-node summary, got %q", fastResp.Trajectory.Summary)
+	}
+
+	close(slowRelease)
+	if err := <-slowDone; err != nil {
+		t.Fatalf("slow proxy failed: %v", err)
+	}
+}
+
+func TestGetCascadeTrajectoryRPCHonorsRequestCancel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const cid = "cascade-rpc-cancel-test"
+	defer ClearTrajectoryCache(cid)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var trajectoryCalls atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			if trajectoryCalls.Add(1) == 1 {
+				close(started)
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"cascadeId":"` + cid + `"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	p := NewProxy(inspector.NewInspector(5 * time.Second))
+	port := upstream.Listener.Addr().(*net.TCPAddr).Port
+	p.updateUpstream(inspector.InstanceInfo{Port: port, CSRFToken: "t", IsHealthy: true})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory", strings.NewReader(`{"cascadeId":"`+cid+`"}`)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.ServeHTTP(rec, req)
+	}()
+
+	<-started
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("GetCascadeTrajectory RPC did not return promptly when request context canceled")
+	}
+	if trajectoryCalls.Load() != 1 {
+		t.Fatalf("expected canceled RPC not to fall through to second upstream dial, got %d calls", trajectoryCalls.Load())
 	}
 }

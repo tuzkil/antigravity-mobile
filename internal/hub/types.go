@@ -40,34 +40,40 @@ const (
 
 // NodeConfig represents a persisted remote LAN mgy node registered with the Hub.
 type NodeConfig struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	BaseURL string    `json:"base_url"`
-	Token   string    `json:"token,omitempty"`
-	OS      string    `json:"os,omitempty"`
-	Version string    `json:"version,omitempty"`
-	Static  bool      `json:"static,omitempty"`
-	Enabled bool      `json:"enabled"`
-	AddedAt time.Time `json:"added_at"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	BaseURL   string    `json:"base_url"`
+	Token     string    `json:"token,omitempty"`
+	OS        string    `json:"os,omitempty"`
+	Version   string    `json:"version,omitempty"`
+	Transport string    `json:"transport,omitempty"` // "lan" (default) or "tunnel"
+	ReadOnly  bool      `json:"read_only,omitempty"`
+	DenyPaths []string  `json:"deny_paths,omitempty"`
+	Static    bool      `json:"static,omitempty"`
+	Enabled   bool      `json:"enabled"`
+	AddedAt   time.Time `json:"added_at"`
 }
 
 // NodeStatus is the live runtime snapshot of a registered node returned by Hub status APIs.
 type NodeStatus struct {
-	ID           string                `json:"id"`
-	Name         string                `json:"name"`
-	BaseURL      string                `json:"base_url,omitempty"`
-	OS           string                `json:"os,omitempty"`
-	Version      string                `json:"version,omitempty"`
-	Local        bool                  `json:"local,omitempty"`
-	Static       bool                  `json:"static,omitempty"`
-	Enabled      bool                  `json:"enabled"`
-	Online       bool                  `json:"online"`
-	LSHealthy    bool                  `json:"ls_healthy"`
-	LatencyMs    int64                 `json:"latency_ms,omitempty"`
-	LastSeen     time.Time             `json:"last_seen,omitempty"`
-	LastError    string                `json:"last_error,omitempty"`
-	CascadeCount int                   `json:"cascade_count"`
-	Summary      *proxy.GatewaySummary `json:"summary,omitempty"`
+	ID              string                `json:"id"`
+	Name            string                `json:"name"`
+	BaseURL         string                `json:"base_url,omitempty"`
+	OS              string                `json:"os,omitempty"`
+	Version         string                `json:"version,omitempty"`
+	Transport       string                `json:"transport,omitempty"`
+	TunnelConnected bool                  `json:"tunnel_connected,omitempty"`
+	ReadOnly        bool                  `json:"read_only,omitempty"`
+	Local           bool                  `json:"local,omitempty"`
+	Static          bool                  `json:"static,omitempty"`
+	Enabled         bool                  `json:"enabled"`
+	Online          bool                  `json:"online"`
+	LSHealthy       bool                  `json:"ls_healthy"`
+	LatencyMs       int64                 `json:"latency_ms,omitempty"`
+	LastSeen        time.Time             `json:"last_seen,omitempty"`
+	LastError       string                `json:"last_error,omitempty"`
+	CascadeCount    int                   `json:"cascade_count"`
+	Summary         *proxy.GatewaySummary `json:"summary,omitempty"`
 }
 
 // DiscoveredNode represents a LAN mgy gateway heard over UDP discovery that has not yet been paired/approved.
@@ -112,6 +118,7 @@ type RegisterNodeRequest struct {
 	Port      int    `json:"port,omitempty"`
 	OS        string `json:"os,omitempty"`
 	Version   string `json:"version,omitempty"`
+	Transport string `json:"transport,omitempty"`
 	Secret    string `json:"secret,omitempty"`
 	JoinCode  string `json:"join_code,omitempty"`
 	NodeToken string `json:"node_token,omitempty"`
@@ -246,6 +253,8 @@ type Options struct {
 	ProbeTimeout     time.Duration
 	ListTimeout      time.Duration
 	ProbeInterval    time.Duration
+	ReadOnlyDefault  string
+	WriteDefault     string
 	Proxy            *proxy.Proxy
 	Inspector        inspector.UpstreamDiscoverer
 	Notifier         *notifier.Notifier

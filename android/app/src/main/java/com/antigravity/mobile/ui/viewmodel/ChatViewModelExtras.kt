@@ -354,8 +354,7 @@ fun ChatViewModel.appendWorkflowTemplate(templatePrompt: String): Int {
 }
 
 /**
- * 选中/反选命令：仅剥离光标处正在输入的 "/xx"，完整保留前后正文；支持叠加多个有序命令。
- * `/btw` 与主会话命令互斥，选中时独立占位，选中其他命令时自动清掉 `/btw`。
+ * 选中/反选命令：仅剥离光标处正在输入的 "/xx"，完整保留前后正文；支持叠加多个有序命令（含 `/btw`）。
  * 返回剥离后的新光标位置，便于输入栏就地还原光标。
  */
 fun ChatViewModel.selectSlashCommand(command: SlashCommandOption, cursorOffset: Int? = null): Int {
@@ -364,19 +363,10 @@ fun ChatViewModel.selectSlashCommand(command: SlashCommandOption, cursorOffset: 
     val (cleaned, nextCursor) = com.antigravity.mobile.data.model.SlashCommandFilter.stripQuery(currentText, targetCursor)
     _inputText.value = cleaned
     val current = _uiState.value.selectedSlashCommands
-    val updated = if (command.name.equals("btw", ignoreCase = true)) {
-        if (current.size == 1 && current[0].name.equals("btw", ignoreCase = true)) {
-            emptyList()
-        } else {
-            listOf(command)
-        }
+    val updated = if (current.any { it.name.equals(command.name, ignoreCase = true) }) {
+        current.filterNot { it.name.equals(command.name, ignoreCase = true) }
     } else {
-        val withoutBtw = current.filterNot { it.name.equals("btw", ignoreCase = true) }
-        if (withoutBtw.any { it.name == command.name }) {
-            withoutBtw.filterNot { it.name == command.name }
-        } else {
-            withoutBtw + command
-        }
+        current + command
     }
     _uiState.value = _uiState.value.copy(
         selectedSlashCommands = updated,

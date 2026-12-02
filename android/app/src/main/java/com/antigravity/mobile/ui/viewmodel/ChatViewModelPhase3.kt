@@ -2,10 +2,14 @@ package com.antigravity.mobile.ui.viewmodel
 
 import com.antigravity.mobile.ui.util.loc
 import androidx.lifecycle.viewModelScope
+import com.antigravity.mobile.data.model.AttachmentFile
 import com.antigravity.mobile.data.model.ContextMentionItem
 import com.antigravity.mobile.data.model.ConversationItem
 import com.antigravity.mobile.data.model.ConversationStatus
 import com.antigravity.mobile.data.model.SideQuestionCardItem
+import com.antigravity.mobile.data.model.SlashCommandFilter
+import com.antigravity.mobile.data.model.SlashCommandOption
+import com.antigravity.mobile.data.model.UploadState
 import com.antigravity.mobile.data.service.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -221,11 +225,31 @@ internal suspend fun ChatViewModel.startBtwAndOpen(
     question: String,
     stepIndex: Int? = null,
     quote: String? = null,
+    images: List<AttachmentImage> = emptyList(),
+    files: List<AttachmentFile> = emptyList(),
+    slashCommands: List<String> = emptyList(),
+    slashOptions: List<SlashCommandOption> = emptyList(),
+    contextItems: List<ContextMentionItem> = emptyList(),
+    restoreInputText: String? = null,
+    clearDraftOnStart: Boolean = false,
     onOpened: (cascadeId: String, title: String) -> Unit
 ): Boolean {
     val trimmedQ = question.trim()
     val trimmedQuote = quote?.trim().orEmpty()
-    if (trimmedQ.isEmpty() && trimmedQuote.isEmpty()) return false
+    val cleanSlashes = slashCommands
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.equals("btw", ignoreCase = true) }
+    if (trimmedQ.isEmpty() && trimmedQuote.isEmpty() && images.isEmpty() && files.isEmpty() && cleanSlashes.isEmpty() && contextItems.isEmpty()) {
+        return false
+    }
+    if (files.any { it.state == UploadState.FAILED }) {
+        _uiState.value = _uiState.value.copy(attachmentNotice = "有文件上传失败，请重试或移除后再发送".loc)
+        return false
+    }
+    if (files.any { !it.isUploaded }) {
+        _uiState.value = _uiState.value.copy(attachmentNotice = "文件仍在上传，请稍候".loc)
+        return false
+    }
     val state = _uiState.value
     val parentId = state.cascadeId
     if (parentId.isBlank() || parentId.startsWith("local_draft_") || parentId.startsWith("draft_")) {
@@ -233,23 +257,104 @@ internal suspend fun ChatViewModel.startBtwAndOpen(
         return false
     }
     if (state.isStartingBtw) return false
-    _uiState.value = state.copy(isStartingBtw = true)
+
+    val restoredText = restoreInputText ?: run {
+        val hasBtwOption = slashOptions.any { it.name.equals("btw", ignoreCase = true) }
+        val selectedLower = slashOptions.mapTo(mutableSetOf()) { it.name.lowercase() }
+        val seenMissing = mutableSetOf<String>()
+        val parts = mutableListOf<String>()
+        for (cmd in cleanSlashes) {
+            val lower = cmd.lowercase()
+            if (lower !in selectedLower && seenMissing.add(lower)) {
+                parts.add("/$cmd")
+            }
+        }
+        if (!hasBtwOption) {
+            parts.add("/btw")
+        }
+        if (trimmedQ.isNotEmpty()) {
+            parts.add(trimmedQ)
+        }
+        parts.joinToString(" ")
+    }
+
+    fun restoreDraftOnFailure() {
+        if (!clearDraftOnStart) return
+        if (restoredText.isNotEmpty()) {
+            prefs?.setDraftText(parentId, restoredText)
+        }
+        if (images.isNotEmpty()) {
+            prefs?.saveDraftImages(parentId, images.map { it.byteArray })
+        }
+        if (files.isNotEmpty()) {
+            prefs?.saveDraftFiles(parentId, files)
+        }
+        if (_uiState.value.cascadeId == parentId) {
+            if (restoredText.isNotEmpty()) {
+                val existing = _inputText.value
+                _inputText.value = if (existing.isBlank()) restoredText else "$existing\n$restoredText"
+            }
+            val mergedImages = (_uiState.value.selectedImages + images).take(9)
+            val existingFileIds = _uiState.value.selectedFiles.map { it.id }.toSet()
+            val mergedFiles = _uiState.value.selectedFiles + files.filterNot { it.id in existingFileIds }
+            val existingSlashNames = _uiState.value.selectedSlashCommands.map { it.name.lowercase() }.toSet()
+            val mergedSlashes = _uiState.value.selectedSlashCommands + slashOptions.filterNot { it.name.lowercase() in existingSlashNames }
+            val existingCtxKeys = _uiState.value.selectedContextItems.map { it.id to it.label }.toSet()
+            val mergedCtx = _uiState.value.selectedContextItems + contextItems.filterNot { (it.id to it.label) in existingCtxKeys }
+            _uiState.value = _uiState.value.copy(
+                selectedImages = mergedImages,
+                selectedFiles = mergedFiles,
+                selectedSlashCommands = mergedSlashes,
+                selectedContextItems = mergedCtx
+            )
+        }
+    }
+
+    if (clearDraftOnStart) {
+        prefs?.clearDraftText(parentId)
+        prefs?.clearDraftImages(parentId)
+        prefs?.clearDraftFiles(parentId)
+        _inputText.value = ""
+        _uiState.value = _uiState.value.copy(
+            isStartingBtw = true,
+            selectedImages = emptyList(),
+            selectedFiles = emptyList(),
+            selectedSlashCommands = emptyList(),
+            selectedContextItems = emptyList()
+        )
+    } else {
+        _uiState.value = state.copy(isStartingBtw = true)
+    }
+
     return try {
         val res = apiClient.startBtwSideQuestion(
             parentCascadeId = parentId,
             question = trimmedQ,
             quote = trimmedQuote.ifEmpty { null },
             stepIndex = stepIndex,
-            model = state.activeModel
+            model = state.activeModel,
+            images = images.map { Pair(it.byteArray, it.mimeType) },
+            attachmentIds = files.mapNotNull { it.attachmentId },
+            slashCommands = cleanSlashes,
+            contextItems = contextItems
         ).getOrElse { err ->
             _uiState.value = _uiState.value.copy(
                 isStartingBtw = false,
                 attachmentNotice = "发起旁路快问失败: %s".loc(err.message.orEmpty())
             )
+            restoreDraftOnFailure()
             return false
         }
+        val fallbackLabel = when {
+            trimmedQ.isNotEmpty() -> trimmedQ
+            trimmedQuote.isNotEmpty() -> trimmedQuote
+            cleanSlashes.isNotEmpty() -> SlashCommandFilter.displayText(cleanSlashes, "")
+            files.isNotEmpty() -> files.first().name
+            contextItems.isNotEmpty() -> "@${contextItems.first().label}"
+            else -> "旁路快问".loc
+        }
         val resolvedTitle = res.title?.trim()?.takeIf { it.isNotEmpty() }
-            ?: ConversationItem.sanitizeTitle(trimmedQ.ifEmpty { trimmedQuote.ifEmpty { "旁路快问".loc } })
+            ?: ConversationItem.sanitizeTitle(fallbackLabel)
         val effectiveForkStep = res.forkStepIndex ?: stepIndex ?: maxOf(0, state.stepCount - 1)
         val newItem = ConversationItem(
             id = res.cascadeId,
@@ -284,7 +389,7 @@ internal suspend fun ChatViewModel.startBtwAndOpen(
             cascadeId = res.cascadeId,
             parentCascadeId = parentId,
             title = resolvedTitle,
-            question = trimmedQ,
+            question = trimmedQ.ifEmpty { fallbackLabel },
             answerPreview = null,
             status = "CASCADE_RUN_STATUS_RUNNING",
             forkStepIndex = effectiveForkStep,
@@ -308,6 +413,7 @@ internal suspend fun ChatViewModel.startBtwAndOpen(
             isStartingBtw = false,
             attachmentNotice = "发起旁路快问失败: %s".loc(e.message.orEmpty())
         )
+        restoreDraftOnFailure()
         false
     }
 }

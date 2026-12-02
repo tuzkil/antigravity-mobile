@@ -335,6 +335,10 @@ func isRelayCorePath(method, path string) bool {
 		return method == http.MethodPost || method == http.MethodOptions
 	case "/api/v1/e2ee/ws":
 		return method == http.MethodGet
+	case "/api/v1/hub/register", "/api/v1/hub/internal/event":
+		return method == http.MethodPost
+	case "/api/v1/hub/tunnel":
+		return method == http.MethodGet
 	}
 	return false
 }

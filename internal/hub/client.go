@@ -16,7 +16,7 @@ import (
 	"antigravity-mobile/internal/proxy"
 )
 
-// nodeTransport builds a tuned HTTP transport for fast LAN node communication.
+// newNodeTransport builds a tuned HTTP transport for fast LAN node communication.
 func newNodeTransport() *http.Transport {
 	return &http.Transport{
 		Proxy: nil, // LAN node-to-node traffic must NEVER traverse system HTTP proxies
@@ -32,16 +32,42 @@ func newNodeTransport() *http.Transport {
 	}
 }
 
+// newHubTransport builds a tuned HTTP transport for LAN TCP and reverse-tunneled nodes.
+func (h *Hub) newHubTransport() *http.Transport {
+	baseDialer := &net.Dialer{
+		Timeout:   800 * time.Millisecond,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Transport{
+		Proxy:                 nil, // Hub-to-Node traffic must NEVER traverse system HTTP proxies
+		DialContext:           h.dialTunnelOrDirect(baseDialer),
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   2 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+func isStrippedForwardHeader(k string) bool {
+	if isHopByHopHeader(k) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "authorization", "cookie", "host", "accept-encoding",
+		"forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+		"x-real-ip", "cf-connecting-ip", "true-client-ip",
+		"origin", "referer", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest":
+		return true
+	default:
+		return strings.EqualFold(k, HeaderHubForwarded) || strings.EqualFold(k, HeaderHubToken)
+	}
+}
+
 func (h *Hub) applyNodeHeaders(dst http.Header, src http.Header, node NodeConfig) {
 	if src != nil {
 		for k, vals := range src {
-			if isHopByHopHeader(k) ||
-				strings.EqualFold(k, "Authorization") ||
-				strings.EqualFold(k, "Cookie") ||
-				strings.EqualFold(k, "Host") ||
-				strings.EqualFold(k, "Accept-Encoding") ||
-				strings.EqualFold(k, HeaderHubForwarded) ||
-				strings.EqualFold(k, HeaderHubToken) {
+			if isStrippedForwardHeader(k) {
 				continue
 			}
 			for _, v := range vals {
@@ -49,6 +75,7 @@ func (h *Hub) applyNodeHeaders(dst http.Header, src http.Header, node NodeConfig
 			}
 		}
 	}
+	dst.Set("User-Agent", "mgy-hub")
 	dst.Set(HeaderHubForwarded, "1")
 	if node.Token != "" {
 		dst.Set(HeaderHubToken, node.Token)
@@ -230,16 +257,23 @@ func copyResponseHeaders(dst, src http.Header, stripContentLength bool) {
 func (h *Hub) probeNode(ctx context.Context, node NodeConfig) NodeStatus {
 	start := time.Now()
 	st := NodeStatus{
-		ID:      node.ID,
-		Name:    node.Name,
-		BaseURL: node.BaseURL,
-		OS:      node.OS,
-		Version: node.Version,
-		Static:  node.Static,
-		Enabled: node.Enabled,
+		ID:              node.ID,
+		Name:            node.Name,
+		BaseURL:         node.BaseURL,
+		OS:              node.OS,
+		Version:         node.Version,
+		Transport:       node.Transport,
+		TunnelConnected: h.tunnels.IsConnected(node.ID),
+		ReadOnly:        node.ReadOnly,
+		Static:          node.Static,
+		Enabled:         node.Enabled,
 	}
 	if !node.Enabled {
 		st.LastError = "disabled"
+		return st
+	}
+	if node.Transport == TransportTunnel && !st.TunnelConnected {
+		st.LastError = "tunnel disconnected"
 		return st
 	}
 

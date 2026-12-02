@@ -121,18 +121,19 @@ func IsAllowedOrigin(origin string, requestHost string) bool {
 		}
 	}
 
-	// 4. Check explicitly configured allowed origins (ALLOWED_ORIGINS env var)
-	for _, allowed := range allowedOrigins {
-		if lowerOrigin == allowed || strings.HasPrefix(lowerOrigin, allowed+":") {
+	// 4. Check explicitly configured allowed origins (static + runtime ALLOWED_ORIGINS env var)
+	for _, allowed := range collectAllowedOrigins() {
+		if lowerOrigin == allowed || strings.HasPrefix(lowerOrigin, allowed+":") || originMatchesConfiguredNormalized(u, allowed) {
 			return true
 		}
 	}
 
 	// 5. Match requestHost ONLY IF requestHost itself is a verified private/loopback IP or configured domain
 	if requestHost != "" {
-		reqHostname, _, err := net.SplitHostPort(requestHost)
+		reqHostname, reqPort, err := net.SplitHostPort(requestHost)
 		if err != nil {
 			reqHostname = requestHost
+			reqPort = ""
 		}
 		reqHostname = strings.Trim(reqHostname, "[]")
 
@@ -151,15 +152,69 @@ func IsAllowedOrigin(origin string, requestHost string) bool {
 		}
 
 		if isSafeReqHost {
-			for _, scheme := range []string{"http://", "https://"} {
-				if lowerOrigin == scheme+strings.ToLower(requestHost) {
+			for _, scheme := range []string{"http", "https"} {
+				if lowerOrigin == scheme+"://"+strings.ToLower(requestHost) {
 					return true
+				}
+				if strings.EqualFold(u.Scheme, scheme) && strings.EqualFold(originHost, reqHostname) {
+					uPort := u.Port()
+					if (scheme == "http" && uPort == "80") || (scheme == "https" && uPort == "443") {
+						uPort = ""
+					}
+					if uPort == reqPort || (uPort == "" && ((scheme == "http" && reqPort == "80") || (scheme == "https" && reqPort == "443"))) {
+						return true
+					}
 				}
 			}
 		}
 	}
 
 	return false
+}
+
+func collectAllowedOrigins() []string {
+	seen := make(map[string]struct{}, len(allowedOrigins)+4)
+	out := make([]string, 0, len(allowedOrigins)+4)
+	for _, o := range allowedOrigins {
+		if _, ok := seen[o]; !ok {
+			seen[o] = struct{}{}
+			out = append(out, o)
+		}
+	}
+	for _, env := range []string{"MULTIGRAVITY_ALLOWED_ORIGINS", "ALLOWED_ORIGINS"} {
+		for _, raw := range strings.Split(os.Getenv(env), ",") {
+			o := strings.ToLower(strings.TrimSpace(raw))
+			if o == "" {
+				continue
+			}
+			if _, ok := seen[o]; !ok {
+				seen[o] = struct{}{}
+				out = append(out, o)
+			}
+		}
+	}
+	return out
+}
+
+func originMatchesConfiguredNormalized(u *url.URL, rawAllowed string) bool {
+	au, err := url.Parse(rawAllowed)
+	if err != nil || au.Hostname() == "" || u == nil || u.Hostname() == "" {
+		return false
+	}
+	if !strings.EqualFold(au.Scheme, u.Scheme) || !strings.EqualFold(strings.Trim(au.Hostname(), "[]"), strings.Trim(u.Hostname(), "[]")) {
+		return false
+	}
+	normPort := func(parsed *url.URL) string {
+		p := parsed.Port()
+		if (strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "ws")) && p == "80" {
+			return ""
+		}
+		if (strings.EqualFold(parsed.Scheme, "https") || strings.EqualFold(parsed.Scheme, "wss")) && p == "443" {
+			return ""
+		}
+		return p
+	}
+	return normPort(au) == normPort(u)
 }
 
 // HasBrowserFingerprint detects whether an incoming HTTP request originates from a standard web browser.

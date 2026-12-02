@@ -40,6 +40,10 @@ type hubLaunchConfig struct {
 	StaticNodes      []string
 	DiscoveryPort    int
 	DisableDiscovery bool
+	UseTunnel        bool
+	InsecureTLS      bool
+	ReadOnlyDefault  string
+	WriteDefault     string
 }
 
 func runHubCmd(args []string) {
@@ -120,9 +124,13 @@ Hub 启动参数 (mgy hub):
   -nodes <列表>             逗号分隔静态节点列表，如 M1=http://192.168.50.12:58900,M2=http://192.168.50.13:58900
   -discovery-port <端口>    局域网 UDP 发现端口（默认: 58901）
   -no-discovery             关闭局域网 UDP 广播发现（环境变量: MGY_DISABLE_DISCOVERY=1）
+  -readonly-default <节点>  无明确目标时只读请求的默认节点
+  -write-default <节点>     无明确目标时写入/创建操作的默认节点
 
 Node 启动参数 (mgy node):
-  -hub <URL>                Hub 局域网地址，如 http://192.168.50.10:58900（同密钥时可省略自动发现）
+  -hub <URL>                Hub 地址，如 http://192.168.50.10:58900 或 wss://hub.example.com
+  -tunnel                   启用主动出站 WSS/yamux 反向隧道（适合公网/NAT 穿透接入）
+  -insecure                 反向隧道与 Hub API 跳过 TLS 证书校验（自签证书场景）
   -code <加入码>            Hub 启动看板打印的 6 位加入码
   -secret <密钥>            与 Hub 一致的集群共享密钥（环境变量: MGY_HUB_SECRET）
   -name <名称>              节点显示名称，会话与项目将自动标注为 [名称]（默认取主机名）
@@ -157,9 +165,13 @@ Hub 啟動參數 (mgy hub):
   -nodes <清單>             逗號分隔靜態節點清單，如 M1=http://192.168.50.12:58900,M2=http://192.168.50.13:58900
   -discovery-port <連接埠>  區域網路 UDP 探索連接埠（預設: 58901）
   -no-discovery             關閉區域網路 UDP 廣播探索（環境變數: MGY_DISABLE_DISCOVERY=1）
+  -readonly-default <節點>  無明確目標時唯讀請求的預設節點
+  -write-default <節點>     無明確目標時寫入/建立操作的預設節點
 
 Node 啟動參數 (mgy node):
-  -hub <URL>                Hub 區域網路位址，如 http://192.168.50.10:58900（同金鑰時可省略自動探索）
+  -hub <URL>                Hub 位址，如 http://192.168.50.10:58900 或 wss://hub.example.com
+  -tunnel                   啟用主動出站 WSS/yamux 反向通道（適合公網/NAT 穿透連線）
+  -insecure                 反向通道與 Hub API 略過 TLS 憑證驗證（自簽憑證情境）
   -code <加入碼>            Hub 啟動看板列印的 6 位加入碼
   -secret <金鑰>            與 Hub 一致的叢集共享金鑰（環境變數: MGY_HUB_SECRET）
   -name <名稱>              節點顯示名稱，對話與專案將自動標註為 [名稱]（預設取主機名稱）
@@ -193,9 +205,13 @@ Hub Flags (mgy hub):
   -nodes <list>             Comma-separated static nodes, e.g. M1=http://192.168.50.12:58900
   -discovery-port <port>    LAN UDP discovery port (default: 58901)
   -no-discovery             Disable UDP LAN discovery (env: MGY_DISABLE_DISCOVERY=1)
+  -readonly-default <node>  Default node ID/name for read-only requests
+  -write-default <node>     Default node ID/name for write/creation requests
 
 Node Flags (mgy node):
-  -hub <url>                Hub LAN URL, e.g. http://192.168.50.10:58900 (auto-discovered if secret matches)
+  -hub <url>                Hub URL, e.g. http://192.168.50.10:58900 or wss://hub.example.com
+  -tunnel                   Enable outbound reverse WSS/yamux tunnel (for NAT/public Hub)
+  -insecure                 Skip TLS certificate verification for Hub connection
   -code <join-code>         6-char join code shown on Hub startup banner
   -secret <secret>          Shared cluster secret matching Hub (env: MGY_HUB_SECRET)
   -name <name>              Node display name prefixed as [name] in lists (default: hostname)
@@ -306,6 +322,12 @@ func runHubStatusCmd(args []string, forceScan bool) {
 		uStr := n.BaseURL
 		if n.Local {
 			uStr = "(local)"
+		} else if n.Transport == hub.TransportTunnel {
+			state := "disconnected"
+			if n.TunnelConnected {
+				state = "connected"
+			}
+			uStr = fmt.Sprintf("tunnel://%s (%s)", n.ID, state)
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", n.ID, n.Name, status, ls, lat, uStr)
 	}

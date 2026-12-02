@@ -711,32 +711,175 @@ func (p *Proxy) HandleBtw(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
+const btwMaxBodyBytes = 50 * 1024 * 1024
+
+// extractNonBtwSlashCommandNames normalizes client-supplied slashCommands entries
+// (strings like "plan" / "/plan", {"name":"plan"}, or {"info":{"name":"plan"}}),
+// strips synthetic "btw" (case-insensitive), and preserves order without duplicates.
+func extractNonBtwSlashCommandNames(raw []interface{}) []string {
+	if len(raw) == 0 {
+		return nil
 	}
-	var req struct {
-		ParentCascadeID string        `json:"parentCascadeId"`
-		Question        string        `json:"question"`
-		Quote           string        `json:"quote"`
-		Model           string        `json:"model"`
-		StepIndex       *int          `json:"stepIndex,omitempty"`
-		Attachments     []interface{} `json:"attachments"`
-		Media           []interface{} `json:"media"`
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		var name string
+		switch v := item.(type) {
+		case string:
+			name = v
+		case map[string]interface{}:
+			if n, ok := v["name"].(string); ok {
+				name = n
+			} else if info, ok := v["info"].(map[string]interface{}); ok {
+				if n, ok := info["name"].(string); ok {
+					name = n
+				}
+			}
+		}
+		name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "/"))
+		if name == "" || strings.EqualFold(name, "btw") {
+			continue
+		}
+		lower := strings.ToLower(name)
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		out = append(out, name)
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
-		writeRPCError(w, http.StatusBadRequest, "invalid request body")
-		return
+	return out
+}
+
+func hasPreparedBtwContent(msgMap map[string]interface{}) bool {
+	if msgMap == nil {
+		return false
+	}
+	if items, ok := msgMap["items"].([]interface{}); ok {
+		for _, it := range items {
+			m, ok := it.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if _, hasScope := m["item"].(map[string]interface{}); hasScope {
+				return true
+			}
+			if t, ok := m["text"].(string); ok && strings.TrimSpace(t) != "" {
+				return true
+			}
+		}
+	}
+	if media, ok := msgMap["media"].([]interface{}); ok && len(media) > 0 {
+		return true
+	}
+	if images, ok := msgMap["images"].([]interface{}); ok && len(images) > 0 {
+		return true
+	}
+	return false
+}
+
+func extractBtwSummaryFromItems(items []interface{}) string {
+	var textParts []string
+	var slashParts []string
+	for _, it := range items {
+		m, ok := it.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if t, ok := m["text"].(string); ok {
+			trimmed := strings.TrimSpace(t)
+			if trimmed != "" {
+				textParts = append(textParts, trimmed)
+			}
+			continue
+		}
+		if name, _, isSlash := slashCommandName(m); isSlash && name != "" {
+			slashParts = append(slashParts, "/"+name)
+		}
+	}
+	if len(textParts) > 0 {
+		return strings.Join(textParts, " ")
+	}
+	return strings.Join(slashParts, " ")
+}
+
+func (p *Proxy) prepareBtwMessageMap(
+	ctx context.Context,
+	text string,
+	attachments []interface{},
+	media []interface{},
+	contextItems []interface{},
+	slashCommands []interface{},
+) (map[string]interface{}, []string, error) {
+	trimmedText := strings.TrimSpace(text)
+	filteredSlashes := extractNonBtwSlashCommandNames(slashCommands)
+
+	var items []interface{}
+	if len(filteredSlashes) > 0 {
+		items = make([]interface{}, 0, len(filteredSlashes)*2+1)
+		for i, cmd := range filteredSlashes {
+			if i > 0 {
+				items = append(items, map[string]interface{}{"text": " "})
+			}
+			items = append(items, map[string]interface{}{
+				"item": map[string]interface{}{
+					"slashCommand": map[string]interface{}{
+						"info": map[string]interface{}{"name": cmd},
+					},
+				},
+			})
+		}
+		if trimmedText != "" {
+			items = append(items, map[string]interface{}{"text": " " + trimmedText})
+		}
+	} else if trimmedText != "" {
+		items = []interface{}{map[string]interface{}{"text": trimmedText}}
+	} else {
+		items = []interface{}{}
 	}
 
-	promptText := formatBtwPromptForLang(req.Question, req.Quote, resolveRequestUILang(r))
-	if strings.TrimSpace(promptText) == "" && len(req.Attachments) == 0 && len(req.Media) == 0 {
-		writeRPCError(w, http.StatusBadRequest, "question or quote is required")
-		return
+	msgMap := map[string]interface{}{
+		"items": items,
 	}
+	if len(attachments) > 0 {
+		msgMap["attachments"] = attachments
+		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(media) > 0 {
+		if existing, ok := msgMap["media"].([]interface{}); ok {
+			msgMap["media"] = append(existing, media...)
+		} else {
+			msgMap["media"] = media
+		}
+	}
+	if err := validateInlineMediaImages(msgMap); err != nil {
+		return nil, nil, err
+	}
+	if len(contextItems) > 0 {
+		msgMap["contextItems"] = contextItems
+		appendNormalizedContextItems(msgMap)
+		stripSlashCommandFromItems(msgMap, "btw")
+	}
+	if _, err := p.expandSlashCommands(ctx, msgMap); err != nil {
+		return nil, nil, err
+	}
+	if !hasPreparedBtwContent(msgMap) {
+		return nil, nil, fmt.Errorf("question, quote, attachment, media, contextItems, or slashCommands is required")
+	}
+	return msgMap, filteredSlashes, nil
+}
 
-	parentID := strings.TrimSpace(req.ParentCascadeID)
+func (p *Proxy) executeBtwStart(
+	ctx context.Context,
+	parentID string,
+	stepIndex *int,
+	requestedModel string,
+	title string,
+	question string,
+	quote string,
+	msgMap map[string]interface{},
+) (map[string]interface{}, int, error) {
 	port, token := p.ActiveUpstream()
 	startPayload := map[string]interface{}{
 		"source":         "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
@@ -744,11 +887,11 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	}
 	var requestedForkStep *int
 	if parentID != "" {
-		if req.StepIndex != nil && *req.StepIndex >= 0 {
-			si := *req.StepIndex
+		if stepIndex != nil && *stepIndex >= 0 {
+			si := *stepIndex
 			useForkFrom := true
 			if port > 0 {
-				if parentRaw, pErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(r.Context(), parentID, port, token, 2*time.Second); pErr == nil && parentRaw != nil && len(parentRaw.Trajectory.Steps) > 0 {
+				if parentRaw, pErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(ctx, parentID, port, token, 2*time.Second); pErr == nil && parentRaw != nil && len(parentRaw.Trajectory.Steps) > 0 {
 					si, useForkFrom = resolveSideQuestionForkStepIndex(parentRaw.Trajectory.Steps, si)
 				}
 			}
@@ -769,27 +912,24 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	startRaw, code, err := p.callUpstreamRPC(r.Context(), "StartCascade", startPayload)
+	startRaw, code, err := p.callUpstreamRPC(ctx, "StartCascade", startPayload)
 	if err != nil {
-		writeRPCError(w, code, err.Error())
-		return
+		return nil, code, err
 	}
 	if code != http.StatusOK {
-		writeRPCError(w, code, strings.TrimSpace(string(startRaw)))
-		return
+		return nil, code, fmt.Errorf("%s", strings.TrimSpace(string(startRaw)))
 	}
 	var startRes struct {
 		CascadeID string `json:"cascadeId"`
 	}
 	if err := json.Unmarshal(startRaw, &startRes); err != nil || strings.TrimSpace(startRes.CascadeID) == "" {
-		writeRPCError(w, http.StatusBadGateway, "upstream StartCascade returned empty cascadeId")
-		return
+		return nil, http.StatusBadGateway, fmt.Errorf("upstream StartCascade returned empty cascadeId")
 	}
 	sideID := strings.TrimSpace(startRes.CascadeID)
 
 	// Best-effort resolve forkStepIndex before sending when stepIndex was not explicitly specified.
 	if requestedForkStep == nil && parentID != "" && port > 0 {
-		if preRaw, preErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(r.Context(), sideID, port, token, 0); preErr == nil && preRaw != nil {
+		if preRaw, preErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(ctx, sideID, port, token, 0); preErr == nil && preRaw != nil {
 			if origin := extractBranchOrigin(preRaw, preRaw.Trajectory.Steps); origin != nil && origin.ForkStepIndex >= 0 {
 				si := origin.ForkStepIndex
 				requestedForkStep = &si
@@ -797,32 +937,26 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	msgMap := map[string]interface{}{
-		"cascadeId": sideID,
-		"items":     []interface{}{map[string]interface{}{"text": promptText}},
-	}
-	if len(req.Attachments) > 0 {
-		msgMap["attachments"] = req.Attachments
-		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
-			writeRPCError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if len(req.Media) > 0 {
-		if existing, ok := msgMap["media"].([]interface{}); ok {
-			msgMap["media"] = append(existing, req.Media...)
-		} else {
-			msgMap["media"] = req.Media
-		}
-	}
+	msgMap["cascadeId"] = sideID
+	delete(msgMap, "model")
+	delete(msgMap, "text")
+	delete(msgMap, "deliveryStrategy")
 
-	// Inherit model & cascadeConfig from parent cascade or requested model
-	p.ensureLiveModels(r.Context())
-	targetModel := strings.TrimSpace(req.Model)
+	// Inherit model & cascadeConfig from prepared map, parent cascade, or requested model
+	p.ensureLiveModels(ctx)
+	targetModel := strings.TrimSpace(requestedModel)
 	var cfgObj interface{}
+	if existingCfg, ok := msgMap["cascadeConfig"]; ok && existingCfg != nil {
+		cfgObj = existingCfg
+	} else if rawStr, ok := msgMap["cascadeConfigRaw"].(string); ok && len(rawStr) > 0 {
+		_ = json.Unmarshal([]byte(rawStr), &cfgObj)
+	}
+	delete(msgMap, "cascadeConfigRaw")
 	if parentID != "" && port > 0 {
-		if cfg := p.GetCascadeConfig(parentID, port, token); len(cfg) > 0 {
-			_ = json.Unmarshal(cfg, &cfgObj)
+		if cfgObj == nil {
+			if cfg := p.GetCascadeConfig(parentID, port, token); len(cfg) > 0 {
+				_ = json.Unmarshal(cfg, &cfgObj)
+			}
 		}
 		if targetModel == "" {
 			targetModel, _ = GetCascadeModel(parentID)
@@ -847,20 +981,14 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		applyOrchestratorAgentSpec(msgMap, cfgObj)
 	}
 
-	sendRaw, sendCode, sendErr := p.callUpstreamRPC(r.Context(), "SendUserCascadeMessage", msgMap)
+	sendRaw, sendCode, sendErr := p.callUpstreamRPC(ctx, "SendUserCascadeMessage", msgMap)
 	if sendErr != nil {
-		writeRPCError(w, sendCode, sendErr.Error())
-		return
+		return nil, sendCode, sendErr
 	}
 	if sendCode != http.StatusOK {
-		writeRPCError(w, sendCode, strings.TrimSpace(string(sendRaw)))
-		return
+		return nil, sendCode, fmt.Errorf("%s", strings.TrimSpace(string(sendRaw)))
 	}
 
-	title := strings.TrimSpace(req.Question)
-	if title == "" {
-		title = strings.TrimSpace(req.Quote)
-	}
 	if rTitle := []rune(title); len(rTitle) > 60 {
 		title = string(rTitle[:60]) + "..."
 	}
@@ -868,8 +996,8 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		CascadeID:       sideID,
 		ParentCascadeID: parentID,
 		Title:           title,
-		Question:        strings.TrimSpace(req.Question),
-		Quote:           strings.TrimSpace(req.Quote),
+		Question:        strings.TrimSpace(question),
+		Quote:           strings.TrimSpace(quote),
 		Status:          "CASCADE_RUN_STATUS_RUNNING",
 		CreatedAt:       time.Now().UTC().Format(time.RFC3339),
 		ForkStepIndex:   requestedForkStep,
@@ -897,9 +1025,9 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		go func(pid string, ids []string, tmap map[string]string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			annCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_, _, _ = p.callUpstreamRPC(ctx, "UpdateConversationAnnotations", map[string]interface{}{
+			_, _, _ = p.callUpstreamRPC(annCtx, "UpdateConversationAnnotations", map[string]interface{}{
 				"cascadeId":        pid,
 				"mergeAnnotations": true,
 				"annotations": map[string]interface{}{
@@ -922,6 +1050,73 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	if requestedForkStep != nil {
 		resp["forkStepIndex"] = *requestedForkStep
 	}
+	return resp, http.StatusOK, nil
+}
+
+func (p *Proxy) startBtwSideQuestionFromPreparedMap(ctx context.Context, parentID, requestedModel string, preparedMap map[string]interface{}) (map[string]interface{}, int, error) {
+	items, _ := preparedMap["items"].([]interface{})
+	summary := extractBtwSummaryFromItems(items)
+	title := truncateRunes(summary, 60)
+	return p.executeBtwStart(ctx, parentID, nil, requestedModel, title, summary, "", preparedMap)
+}
+
+func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.ContentLength > btwMaxBodyBytes {
+		writeRPCError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	var req struct {
+		ParentCascadeID string        `json:"parentCascadeId"`
+		Question        string        `json:"question"`
+		Quote           string        `json:"quote"`
+		Model           string        `json:"model"`
+		StepIndex       *int          `json:"stepIndex,omitempty"`
+		Attachments     []interface{} `json:"attachments"`
+		Media           []interface{} `json:"media"`
+		ContextItems    []interface{} `json:"contextItems"`
+		SlashCommands   []interface{} `json:"slashCommands"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, btwMaxBodyBytes)).Decode(&req); err != nil {
+		writeRPCError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	promptText := formatBtwPromptForLang(req.Question, req.Quote, resolveRequestUILang(r))
+	// Prepare and validate message payload BEFORE calling StartCascade so invalid inputs never leak orphan cascades.
+	msgMap, filteredSlashes, prepErr := p.prepareBtwMessageMap(
+		r.Context(),
+		promptText,
+		req.Attachments,
+		req.Media,
+		req.ContextItems,
+		req.SlashCommands,
+	)
+	if prepErr != nil {
+		writeRPCError(w, http.StatusBadRequest, prepErr.Error())
+		return
+	}
+
+	parentID := strings.TrimSpace(req.ParentCascadeID)
+	title := strings.TrimSpace(req.Question)
+	if title == "" {
+		title = strings.TrimSpace(req.Quote)
+	}
+	if title == "" && len(filteredSlashes) > 0 {
+		parts := make([]string, len(filteredSlashes))
+		for i, cmd := range filteredSlashes {
+			parts[i] = "/" + cmd
+		}
+		title = strings.Join(parts, " ")
+	}
+	resp, code, err := p.executeBtwStart(r.Context(), parentID, req.StepIndex, req.Model, title, req.Question, req.Quote, msgMap)
+	if err != nil {
+		writeRPCError(w, code, err.Error())
+		return
+	}
 	writeJSONStatus(w, http.StatusOK, resp)
 }
 
@@ -930,15 +1125,23 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var req struct {
-		CascadeID   string        `json:"cascadeId"`
-		Message     string        `json:"message"`
-		Question    string        `json:"question"`
-		Model       string        `json:"model"`
-		Attachments []interface{} `json:"attachments"`
-		Media       []interface{} `json:"media"`
+	if r.ContentLength > btwMaxBodyBytes {
+		writeRPCError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+	var req struct {
+		CascadeID       string        `json:"cascadeId"`
+		ParentCascadeID string        `json:"parentCascadeId"`
+		Message         string        `json:"message"`
+		Text            string        `json:"text"`
+		Question        string        `json:"question"`
+		Model           string        `json:"model"`
+		Attachments     []interface{} `json:"attachments"`
+		Media           []interface{} `json:"media"`
+		ContextItems    []interface{} `json:"contextItems"`
+		SlashCommands   []interface{} `json:"slashCommands"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, btwMaxBodyBytes)).Decode(&req); err != nil {
 		writeRPCError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -947,32 +1150,22 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, http.StatusBadRequest, "cascadeId is required")
 		return
 	}
-	text := strings.TrimSpace(firstNonEmpty(req.Message, req.Question))
-	if text == "" && len(req.Attachments) == 0 && len(req.Media) == 0 {
-		writeRPCError(w, http.StatusBadRequest, "message is required")
+	text := strings.TrimSpace(firstNonEmpty(req.Message, req.Text, req.Question))
+	msgMap, _, prepErr := p.prepareBtwMessageMap(
+		r.Context(),
+		text,
+		req.Attachments,
+		req.Media,
+		req.ContextItems,
+		req.SlashCommands,
+	)
+	if prepErr != nil {
+		writeRPCError(w, http.StatusBadRequest, prepErr.Error())
 		return
 	}
+	msgMap["cascadeId"] = sideID
 
 	port, token := p.ActiveUpstream()
-	msgMap := map[string]interface{}{
-		"cascadeId": sideID,
-		"items":     []interface{}{map[string]interface{}{"text": text}},
-	}
-	if len(req.Attachments) > 0 {
-		msgMap["attachments"] = req.Attachments
-		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
-			writeRPCError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if len(req.Media) > 0 {
-		if existing, ok := msgMap["media"].([]interface{}); ok {
-			msgMap["media"] = append(existing, req.Media...)
-		} else {
-			msgMap["media"] = req.Media
-		}
-	}
-
 	p.ensureLiveModels(r.Context())
 	targetModel := strings.TrimSpace(req.Model)
 	var cfgObj interface{}
@@ -983,14 +1176,18 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		if targetModel == "" {
 			targetModel, _ = GetCascadeModel(sideID)
 		}
+		parentID := strings.TrimSpace(req.ParentCascadeID)
 		if entry, ok := defaultBtwTracker.getSide(sideID); ok && entry.ParentCascadeID != "" {
+			parentID = entry.ParentCascadeID
+		}
+		if parentID != "" {
 			if cfgObj == nil {
-				if cfg := p.GetCascadeConfig(entry.ParentCascadeID, port, token); len(cfg) > 0 {
+				if cfg := p.GetCascadeConfig(parentID, port, token); len(cfg) > 0 {
 					_ = json.Unmarshal(cfg, &cfgObj)
 				}
 			}
 			if targetModel == "" {
-				targetModel, _ = GetCascadeModel(entry.ParentCascadeID)
+				targetModel, _ = GetCascadeModel(parentID)
 			}
 		}
 	}
@@ -1033,6 +1230,8 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		if entry.ParentCascadeID != "" {
 			p.notifyStreamTouch(entry.ParentCascadeID)
 		}
+	} else if parentID := strings.TrimSpace(req.ParentCascadeID); parentID != "" {
+		p.notifyStreamTouch(parentID)
 	}
 
 	writeJSONStatus(w, http.StatusOK, map[string]interface{}{

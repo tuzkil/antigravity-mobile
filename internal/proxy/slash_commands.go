@@ -68,6 +68,7 @@ type slashCommandCache struct {
 	options          []SlashCommandOption
 	infoByName       map[string]json.RawMessage // authoritative SlashCommandInfo per command name (hidden ones included)
 	systemInfoByName map[string]json.RawMessage // visible upstream system commands (lowercased key) eligible for plain-text leading /cmd upgrade
+	hasUpstreamBtw   bool                       // true only when GetSlashCommands itself returned "btw"
 }
 
 func (c *slashCommandCache) fresh() bool {
@@ -88,9 +89,15 @@ func buildSlashCommandTables(raw []upstreamSlashCommand) ([]SlashCommandOption, 
 }
 
 func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage) {
+	options, infoByName, systemInfoByName, _ := buildSlashCommandTablesFull(raw)
+	return options, infoByName, systemInfoByName
+}
+
+func buildSlashCommandTablesFull(raw []upstreamSlashCommand) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage, bool) {
 	infoByName := map[string]json.RawMessage{}
 	systemInfoByName := map[string]json.RawMessage{}
 	var options []SlashCommandOption
+	hasUpstreamBtw := false
 	for _, c := range raw {
 		var info struct {
 			Name           string `json:"name"`
@@ -105,6 +112,9 @@ func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashComma
 			continue
 		}
 		infoByName[info.Name] = c.Info
+		if strings.EqualFold(info.Name, "btw") {
+			hasUpstreamBtw = true
+		}
 		if hiddenSlashCommands[info.Name] {
 			continue
 		}
@@ -146,7 +156,7 @@ func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashComma
 			Icon:        "point.3.connected.trianglepath.dotted",
 			Kind:        "system",
 		})
-		infoByName["workflow"] = json.RawMessage(`{"name":"workflow","type":"COMMAND_TYPE_SYSTEM","icon":"point.3.connected.trianglepath.dotted"}`)
+		infoByName["workflow"] = json.RawMessage(`{"name":"workflow","type":"SLASH_COMMAND_TYPE_SYSTEM","icon":"point.3.connected.trianglepath.dotted"}`)
 	}
 	if !hasBtw {
 		options = append(options, SlashCommandOption{
@@ -156,7 +166,7 @@ func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashComma
 			Icon:        "chat_add_on",
 			Kind:        "system",
 		})
-		infoByName["btw"] = json.RawMessage(`{"name":"btw","type":"COMMAND_TYPE_SYSTEM","icon":"chat_add_on"}`)
+		infoByName["btw"] = json.RawMessage(`{"name":"btw","type":"SLASH_COMMAND_TYPE_SYSTEM","icon":"chat_add_on"}`)
 	}
 
 	// 系统命令在前，技能在后；组内按名称排序，菜单稳定
@@ -166,7 +176,7 @@ func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashComma
 		}
 		return options[i].Name < options[j].Name
 	})
-	return options, infoByName, systemInfoByName
+	return options, infoByName, systemInfoByName, hasUpstreamBtw
 }
 
 // fetchSlashCommands queries GetSlashCommands, which requires a model in the cascade config.
@@ -217,17 +227,22 @@ func (p *Proxy) slashCommandsSnapshot(ctx context.Context, force bool) ([]SlashC
 }
 
 func (p *Proxy) slashCommandsSnapshotFull(ctx context.Context, force bool) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage, error) {
+	options, infoByName, systemInfoByName, _, err := p.slashCommandsSnapshotWithMeta(ctx, force)
+	return options, infoByName, systemInfoByName, err
+}
+
+func (p *Proxy) slashCommandsSnapshotWithMeta(ctx context.Context, force bool) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage, bool, error) {
 	p.slashCache.mu.Lock()
 	defer p.slashCache.mu.Unlock()
 	if !force && p.slashCache.fresh() {
-		return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil
+		return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.hasUpstreamBtw, nil
 	}
 	port, token := p.ActiveUpstream()
 	if port == 0 {
 		if p.slashCache.infoByName != nil {
-			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil // 上游暂时不可用：继续用旧缓存
+			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.hasUpstreamBtw, nil // 上游暂时不可用：继续用旧缓存
 		}
-		return nil, nil, nil, fmt.Errorf("no active Antigravity upstream")
+		return nil, nil, nil, false, fmt.Errorf("no active Antigravity upstream")
 	}
 	ctx, cancel := context.WithTimeout(ctx, slashCommandsTimeout)
 	defer cancel()
@@ -235,13 +250,34 @@ func (p *Proxy) slashCommandsSnapshotFull(ctx context.Context, force bool) ([]Sl
 	if err != nil {
 		if p.slashCache.infoByName != nil {
 			slog.Warn("[Slash] refresh failed, serving cached commands", "err", err)
-			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil
+			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.hasUpstreamBtw, nil
 		}
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
-	p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName = buildSlashCommandTablesWithSystem(raw)
+	p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.hasUpstreamBtw = buildSlashCommandTablesFull(raw)
 	p.slashCache.fetchedAt = time.Now()
-	return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil
+	return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.hasUpstreamBtw, nil
+}
+
+// isUpstreamSlashCommand reports whether `name` is genuinely supported by upstream GetSlashCommands
+// (as opposed to synthetic gateway-only entries like `btw`).
+func (p *Proxy) isUpstreamSlashCommand(ctx context.Context, name string) bool {
+	clean := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(name, "/")))
+	if clean == "" {
+		return false
+	}
+	_, infoByName, _, hasUpstreamBtw, err := p.slashCommandsSnapshotWithMeta(ctx, false)
+	if err != nil {
+		return false
+	}
+	if clean == "btw" {
+		return hasUpstreamBtw
+	}
+	if _, ok := infoByName[name]; ok {
+		return true
+	}
+	_, ok := infoByName[clean]
+	return ok
 }
 
 func localizeSlashCommandsForLang(options []SlashCommandOption, lang string) []SlashCommandOption {
@@ -320,6 +356,111 @@ func slashCommandName(itemMap map[string]interface{}) (name string, slash map[st
 	return strings.TrimSpace(name), slash, true
 }
 
+func isSlashCommandItem(it interface{}) bool {
+	m, ok := it.(map[string]interface{})
+	if !ok {
+		return false
+	}
+	_, _, isSlash := slashCommandName(m)
+	return isSlash
+}
+
+func isPureSpacerTextItem(it interface{}) bool {
+	m, ok := it.(map[string]interface{})
+	if !ok {
+		return false
+	}
+	if _, hasScope := m["item"].(map[string]interface{}); hasScope {
+		return false
+	}
+	t, hasText := m["text"].(string)
+	return hasText && strings.TrimSpace(t) == ""
+}
+
+func containsSlashCommand(rawItems interface{}, targetName string) bool {
+	items, ok := rawItems.([]interface{})
+	if !ok || len(items) == 0 {
+		return false
+	}
+	target := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(targetName, "/")))
+	if target == "" {
+		return false
+	}
+	for _, it := range items {
+		m, ok := it.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		name, _, isSlash := slashCommandName(m)
+		if isSlash && strings.EqualFold(strings.TrimPrefix(name, "/"), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripSlashCommandFromItems removes every structured slash-command item matching targetName
+// (case-insensitive) along with any redundant spacer item adjacent to it.
+func stripSlashCommandFromItems(rawMap map[string]interface{}, targetName string) bool {
+	items, ok := rawMap["items"].([]interface{})
+	if !ok || len(items) == 0 {
+		return false
+	}
+	target := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(targetName, "/")))
+	if target == "" {
+		return false
+	}
+	out := make([]interface{}, 0, len(items))
+	removed := false
+	skipLeadingSpaceOnNextText := false
+	for i, it := range items {
+		m, isMap := it.(map[string]interface{})
+		if isMap {
+			if name, _, isSlash := slashCommandName(m); isSlash && strings.EqualFold(strings.TrimPrefix(name, "/"), target) {
+				removed = true
+				if len(out) > 0 && isPureSpacerTextItem(out[len(out)-1]) {
+					hasNextSpacer := i+1 < len(items) && isPureSpacerTextItem(items[i+1])
+					if !hasNextSpacer {
+						out = out[:len(out)-1]
+					}
+				}
+				skipLeadingSpaceOnNextText = true
+				continue
+			}
+			if skipLeadingSpaceOnNextText {
+				skipLeadingSpaceOnNextText = false
+				if t, isText := m["text"].(string); isText {
+					if strings.TrimSpace(t) == "" {
+						continue
+					}
+					hasPrecedingSlash := len(out) > 0 && isSlashCommandItem(out[len(out)-1])
+					if !hasPrecedingSlash {
+						trimmed := strings.TrimPrefix(t, " ")
+						if trimmed == "" {
+							continue
+						}
+						clone := make(map[string]interface{}, len(m))
+						for k, v := range m {
+							clone[k] = v
+						}
+						clone["text"] = trimmed
+						out = append(out, clone)
+						continue
+					}
+				}
+			}
+		} else {
+			skipLeadingSpaceOnNextText = false
+		}
+		out = append(out, it)
+	}
+	if !removed {
+		return false
+	}
+	rawMap["items"] = out
+	return true
+}
+
 // extractLeadingSlashCommand parses a leading "/<cmd>" token from plain user text.
 // Only strict ASCII command tokens ([a-zA-Z0-9_-]+) followed by whitespace or end-of-string
 // match, so Unix file paths (e.g. "/Users/foo") and mid-sentence mentions never match.
@@ -374,7 +515,7 @@ func (p *Proxy) expandSlashCommands(ctx context.Context, rawMap map[string]inter
 		return p.upgradeLeadingPlainTextSystemSlash(ctx, rawMap, items)
 	}
 
-	_, infoByName, err := p.slashCommandsSnapshot(ctx, false)
+	_, infoByName, _, hasUpstreamBtw, err := p.slashCommandsSnapshotWithMeta(ctx, false)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", i18n.T4("斜杠命令列表不可用", "斜線指令清單不可用", "slash commands unavailable", "スラッシュコマンド一覧を利用できません"), err)
 	}
@@ -391,12 +532,19 @@ func (p *Proxy) expandSlashCommands(ctx context.Context, rawMap map[string]inter
 		if name == "" {
 			return false, fmt.Errorf("invalid_argument: slash command name is required")
 		}
+		if strings.EqualFold(strings.TrimPrefix(name, "/"), "btw") && !hasUpstreamBtw {
+			return false, fmt.Errorf("invalid_argument: synthetic slash command btw must be routed via /gateway/btw/start")
+		}
 		info, known := infoByName[name]
 		if !known && !refreshed {
 			// 刚装的技能：强制刷新一次再判断
 			refreshed = true
-			if _, fresh, rerr := p.slashCommandsSnapshot(ctx, true); rerr == nil {
+			if _, fresh, _, freshBtw, rerr := p.slashCommandsSnapshotWithMeta(ctx, true); rerr == nil {
 				infoByName = fresh
+				hasUpstreamBtw = freshBtw
+				if strings.EqualFold(strings.TrimPrefix(name, "/"), "btw") && !hasUpstreamBtw {
+					return false, fmt.Errorf("invalid_argument: synthetic slash command btw must be routed via /gateway/btw/start")
+				}
 				info, known = infoByName[name]
 			}
 		}

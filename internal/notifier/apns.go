@@ -77,15 +77,16 @@ type APNsRelayResponse struct {
 
 // APNsRelayClient dispatches native iOS alerts and Live Activity updates through the stateless APNs relay Worker.
 type APNsRelayClient struct {
-	relayURL       string
-	store          *PushDeviceStore
-	client         *http.Client
-	nowFunc        func() time.Time
-	alertSem       chan struct{}
-	rateMu         sync.Mutex
-	rateLimitUntil time.Time
-	redactMu       sync.RWMutex
-	redact         bool
+	relayURL        string
+	store           *PushDeviceStore
+	client          *http.Client
+	nowFunc         func() time.Time
+	alertSem        chan struct{}
+	rateMu          sync.Mutex
+	rateLimitUntil  time.Time
+	redactMu        sync.RWMutex
+	redact          bool
+	redactKeepLabel bool
 }
 
 // SetRedact toggles strict push redaction (stripping gateway labels/subtitles on outgoing APNs payloads).
@@ -106,6 +107,26 @@ func (c *APNsRelayClient) Redact() bool {
 	c.redactMu.RLock()
 	defer c.redactMu.RUnlock()
 	return c.redact
+}
+
+// SetRedactKeepLabel controls whether gateway labels are retained while strict push redaction is active.
+func (c *APNsRelayClient) SetRedactKeepLabel(keep bool) {
+	if c == nil {
+		return
+	}
+	c.redactMu.Lock()
+	c.redactKeepLabel = keep
+	c.redactMu.Unlock()
+}
+
+// RedactKeepLabel reports whether gateway labels remain visible under strict push redaction.
+func (c *APNsRelayClient) RedactKeepLabel() bool {
+	if c == nil {
+		return false
+	}
+	c.redactMu.RLock()
+	defer c.redactMu.RUnlock()
+	return c.redactKeepLabel
 }
 
 // NewAPNsRelayClient creates an APNsRelayClient bound to relayURL and store.
@@ -228,7 +249,7 @@ func (c *APNsRelayClient) Send(ctx context.Context, payload PushPayload) error {
 			targetSubtitle := ""
 			threadID := "multigravity"
 			if t.ShowGatewayLabel {
-				if !c.Redact() {
+				if !c.Redact() || c.RedactKeepLabel() {
 					lbl := strings.TrimSpace(t.GatewayLabel)
 					if lbl == "" {
 						lbl = strings.TrimSpace(payload.GatewayName)

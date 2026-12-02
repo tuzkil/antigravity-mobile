@@ -312,8 +312,11 @@ func (p *Proxy) handleGetCascadeTrajectoryRPC(w http.ResponseWriter, r *http.Req
 	}
 	defaultTrajCache.trajCacheMu.RUnlock()
 
-	rawResp, fetchErr := p.fetchUpstreamTrajectoryWithMaxAge(cascadeID, port, token, maxAge)
+	rawResp, fetchErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(r.Context(), cascadeID, port, token, maxAge)
 	if fetchErr != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		// Forward raw to upstream on cache miss / error
 		p.mu.RLock()
 		rp := p.activeProxy

@@ -307,10 +307,30 @@ extension ChatViewModel {
 
     /// 发起旁路快问分支（可选 stepIndex 精准继承至该条消息及之前上下文），创建后立即进入完整分支会话。
     @MainActor
-    public func startBtwAndOpen(question: String, stepIndex: Int? = nil, quote: String? = nil) async -> Bool {
+    public func startBtwAndOpen(
+        question: String,
+        stepIndex: Int? = nil,
+        quote: String? = nil,
+        images: [Data] = [],
+        files: [DraftFile] = [],
+        slashCommands: [String] = [],
+        slashOptions: [SlashCommandOption] = [],
+        contextItems: [ContextMentionItem] = [],
+        restoreInputText: String? = nil,
+        clearsDraft: Bool = false
+    ) async -> Bool {
         let trimmedQ = question.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedQuote = quote?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedQ.isEmpty || !(trimmedQuote ?? "").isEmpty else { return false }
+        let cleanSlashes = slashCommands
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.lowercased() != "btw" }
+        guard !trimmedQ.isEmpty
+            || !(trimmedQuote ?? "").isEmpty
+            || !images.isEmpty
+            || !files.isEmpty
+            || !cleanSlashes.isEmpty
+            || !contextItems.isEmpty else { return false }
+        guard files.allSatisfy(\.isUploaded) else { return false }
         guard let url = settings.gatewayURL, !isDraftConversation, !cascadeId.isEmpty else {
             errorMessage = String(localized: "请先在主会话发送至少一条消息后再发起旁路快问")
             return false
@@ -319,32 +339,75 @@ extension ChatViewModel {
         isStartingBtw = true
         defer { isStartingBtw = false }
 
+        let targetDraftKey = draftKey
+        let targetCascadeId = cascadeId
+        let targetWorkspaceName = workspaceName
+        let targetCurrentTitle = currentTitle
+        let attachmentIds = files.compactMap(\.attachmentId)
+        let restoredText: String = {
+            if let restoreInputText {
+                return restoreInputText
+            }
+            let hasBtwOption = slashOptions.contains { $0.name.lowercased() == "btw" }
+            let selectedLower = Set(slashOptions.map { $0.name.lowercased() })
+            var seenMissing = Set<String>()
+            var parts: [String] = []
+            for cmd in cleanSlashes {
+                let lower = cmd.lowercased()
+                if !selectedLower.contains(lower) && seenMissing.insert(lower).inserted {
+                    parts.append("/\(cmd)")
+                }
+            }
+            if !hasBtwOption {
+                parts.append("/btw")
+            }
+            if !trimmedQ.isEmpty {
+                parts.append(trimmedQ)
+            }
+            return parts.joined(separator: " ")
+        }()
+        if clearsDraft {
+            clearCurrentDraftForSubmission()
+        }
+
         do {
             let requestedModel = activeModel.isEmpty ? activeModelEnum : activeModel
             let res = try await apiClient.startBtwSideQuestion(
-                parentCascadeId: cascadeId,
+                parentCascadeId: targetCascadeId,
                 question: trimmedQ,
                 quote: (trimmedQuote?.isEmpty == false) ? trimmedQuote : nil,
                 stepIndex: stepIndex,
                 model: requestedModel,
+                images: images.isEmpty ? nil : images,
+                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
+                slashCommands: cleanSlashes.isEmpty ? nil : cleanSlashes,
+                contextItems: contextItems.isEmpty ? nil : contextItems,
                 baseURL: url
             )
+            let fallbackLabel: String = {
+                if !trimmedQ.isEmpty { return trimmedQ }
+                if let q = trimmedQuote, !q.isEmpty { return q }
+                if !cleanSlashes.isEmpty { return SlashCommandFilter.displayText(commands: cleanSlashes, bodyText: "") }
+                if let firstFile = files.first?.name, !firstFile.isEmpty { return firstFile }
+                if let firstCtx = contextItems.first?.label, !firstCtx.isEmpty { return "@\(firstCtx)" }
+                return String(localized: "旁路快问")
+            }()
             let resolvedTitle = (res.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? res.title!
-                : ConversationItem.sanitizeTitle(trimmedQ.isEmpty ? (trimmedQuote ?? String(localized: "旁路快问")) : trimmedQ)
+                : ConversationItem.sanitizeTitle(fallbackLabel)
             let effectiveForkStep = res.forkStepIndex ?? stepIndex ?? max(0, stepCount - 1)
             let newItem = ConversationItem(
                 id: res.cascadeId,
                 title: resolvedTitle,
                 status: .running,
                 stepCount: 1,
-                workspaceName: workspaceName,
+                workspaceName: targetWorkspaceName,
                 lastModified: Date(),
                 isSubagent: false,
                 isUnread: false,
                 isSideQuestion: true,
-                branchParentId: cascadeId,
-                branchParentTitle: currentTitle,
+                branchParentId: targetCascadeId,
+                branchParentTitle: targetCurrentTitle,
                 forkStepIndex: effectiveForkStep
             )
             cacheManager.upsertConversation(newItem)
@@ -366,9 +429,9 @@ extension ChatViewModel {
             }()
             let optimisticCard = SideQuestionCardItem(
                 cascadeId: res.cascadeId,
-                parentCascadeId: cascadeId,
+                parentCascadeId: targetCascadeId,
                 title: resolvedTitle,
-                question: trimmedQ,
+                question: trimmedQ.isEmpty ? fallbackLabel : trimmedQ,
                 answerPreview: nil,
                 status: "CASCADE_RUN_STATUS_RUNNING",
                 forkStepIndex: effectiveForkStep,
@@ -383,6 +446,17 @@ extension ChatViewModel {
             NotificationCenter.default.post(name: .openConversationById, object: res.cascadeId)
             return true
         } catch {
+            if clearsDraft {
+                restoreDraftAfterFailure(
+                    targetDraftKey: targetDraftKey,
+                    isCurrentSession: draftKey == targetDraftKey,
+                    text: restoredText,
+                    images: images,
+                    files: files,
+                    slashOptions: slashOptions,
+                    contextItems: contextItems
+                )
+            }
             errorMessage = String(localized: "发起旁路快问失败: \(error.localizedDescription)")
             return false
         }

@@ -23,10 +23,10 @@ func TestImplicitTrustRequestOK(t *testing.T) {
 		{"POST", "127.0.0.1:58900", "http://localhost:58900", "", "", true},    // local origin
 		{"POST", "127.0.0.1:58900", "https://evil.example.com", "", "", false}, // CSRF
 		{"POST", "127.0.0.1:58900", "null", "", "", false},
-		{"GET", "127.0.0.1:58900", "https://evil.example.com", "", "", false},                // CSWSH / cross-origin GET blocked (HIGH-01)
-		{"GET", "127.0.0.1:58900", "", "cross-site", "websocket", false},                     // cross-site WS blocked
-		{"GET", "127.0.0.1:58900", "", "cross-site", "cors", false},                          // cross-site fetch blocked
-		{"GET", "127.0.0.1:58900", "", "cross-site", "navigate", true},                       // top-level link navigation allowed
+		{"GET", "127.0.0.1:58900", "https://evil.example.com", "", "", false}, // CSWSH / cross-origin GET blocked (HIGH-01)
+		{"GET", "127.0.0.1:58900", "", "cross-site", "websocket", false},      // cross-site WS blocked
+		{"GET", "127.0.0.1:58900", "", "cross-site", "cors", false},           // cross-site fetch blocked
+		{"GET", "127.0.0.1:58900", "", "cross-site", "navigate", true},        // top-level link navigation allowed
 	}
 	for _, c := range cases {
 		r := httptest.NewRequest(c.method, "/x", nil)
@@ -145,6 +145,40 @@ func TestCookieWSOriginOK(t *testing.T) {
 			}
 			if got := CookieWSOriginOK(r); got != tc.want {
 				t.Errorf("CookieWSOriginOK() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSameOriginHostSchemePortAndTrailingDot(t *testing.T) {
+	t.Setenv("MULTIGRAVITY_ALLOWED_ORIGINS", "https://hub.example.com:443,HTTP://LEGACY.EXAMPLE.COM:80")
+	cases := []struct {
+		name   string
+		host   string
+		origin string
+		want   bool
+	}{
+		{"https_443_implicit_host", "app.example.com", "https://app.example.com:443", true},
+		{"https_port80_rejected", "other.example.com", "https://other.example.com:80", false},
+		{"http_port443_rejected", "other.example.com", "http://other.example.com:443", false},
+		{"trailing_dot_origin_normalized", "app.example.com", "https://app.example.com.", true},
+		{"trailing_dot_host_normalized", "app.example.com.", "https://app.example.com:443", true},
+		{"ipv6_uppercase_match", "[2001:db8::1]:8443", "https://[2001:DB8::1]:8443", true},
+		{"allowed_env_trailing_dot", "127.0.0.1:58900", "https://hub.example.com.", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/gateway/hub/filter", nil)
+			r.Host = tc.host
+			r.Header.Set("Origin", tc.origin)
+			if got := CookieWriteCSRFOK(r); got != tc.want {
+				t.Errorf("CookieWriteCSRFOK(host=%q, origin=%q) = %v, want %v", tc.host, tc.origin, got, tc.want)
+			}
+			rWS := httptest.NewRequest(http.MethodGet, "/gateway/events", nil)
+			rWS.Host = tc.host
+			rWS.Header.Set("Origin", tc.origin)
+			if got := CookieWSOriginOK(rWS); got != tc.want {
+				t.Errorf("CookieWSOriginOK(host=%q, origin=%q) = %v, want %v", tc.host, tc.origin, got, tc.want)
 			}
 		})
 	}

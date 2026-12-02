@@ -2,12 +2,15 @@ package e2ee
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -189,20 +192,47 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 	innerWS, resp, err := dialer.Dial("ws://"+localAddr+openReq.Path, innerHeaders)
 	if err != nil {
 		code := websocket.CloseInternalServerErr
-		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			code = websocket.ClosePolicyViolation
+		reason := "upstream_ws_failed"
+		if resp != nil {
+			var respBody []byte
+			if resp.Body != nil {
+				respBody, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+			}
+			if resp.StatusCode != 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+				switch resp.StatusCode {
+				case http.StatusUnauthorized, http.StatusForbidden:
+					code = websocket.ClosePolicyViolation
+				default:
+					if resp.StatusCode >= 400 && resp.StatusCode <= 599 {
+						code = 4000 + resp.StatusCode
+					}
+				}
+				reason = formatUpstreamHTTPCloseReason(resp.StatusCode, respBody)
+			}
 		}
-		_ = outerWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, "upstream_ws_failed"))
+		_ = outerWS.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
 		return
 	}
-	defer innerWS.Close()
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 
 	var outerWriteMu sync.Mutex
 	var innerWriteMu sync.Mutex
 
 	// Propagate WebSocket Ping keepalive to survive Cloudflare Edge timeouts
 	stopPing := make(chan struct{})
-	defer close(stopPing)
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			close(stopPing)
+			_ = outerWS.Close()
+			_ = innerWS.Close()
+		})
+	}
+	defer closeBoth()
+
 	go func() {
 		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
@@ -216,22 +246,31 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 				pErr := outerWS.WriteMessage(websocket.PingMessage, nil)
 				outerWriteMu.Unlock()
 				if pErr != nil {
-					_ = outerWS.Close()
+					closeBoth()
 					return
 				}
 			}
 		}
 	}()
 
-	errCh := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	innerDone := make(chan struct{})
 
 	// Client -> Local Gateway (decrypt)
 	go func() {
+		defer wg.Done()
+		defer closeBoth()
 		var c2sSeq uint64
 		for {
 			msgType, encData, rErr := outerWS.ReadMessage()
 			if rErr != nil {
-				errCh <- rErr
+				if forwardWSClose(innerWS, rErr) {
+					select {
+					case <-innerDone:
+					case <-time.After(150 * time.Millisecond):
+					}
+				}
 				return
 			}
 			_ = outerWS.SetReadDeadline(time.Now().Add(e2eeWSReadTimeout))
@@ -245,7 +284,6 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			plain, dErr := Decrypt(key, encData, aad)
 			if dErr != nil || len(plain) < 1 {
-				errCh <- dErr
 				return
 			}
 			innerType := int(plain[0])
@@ -256,7 +294,6 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 			wErr := innerWS.WriteMessage(innerType, plain[1:])
 			innerWriteMu.Unlock()
 			if wErr != nil {
-				errCh <- wErr
 				return
 			}
 		}
@@ -265,11 +302,14 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 	// Local Gateway -> Client (encrypt, with optional RFC 1951 raw deflate when negotiated in Frame 0)
 	wsAllowFlate := headerContainsToken(openReq.Enc, "flate")
 	go func() {
+		defer close(innerDone)
+		defer wg.Done()
+		defer closeBoth()
 		var s2cSeq uint64
 		for {
 			msgType, rawData, rErr := innerWS.ReadMessage()
 			if rErr != nil {
-				errCh <- rErr
+				forwardWSClose(outerWS, rErr)
 				return
 			}
 			var buf []byte
@@ -292,7 +332,6 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			enc, eErr := Encrypt(key, buf, aad)
 			if eErr != nil {
-				errCh <- eErr
 				return
 			}
 			outerWriteMu.Lock()
@@ -300,13 +339,63 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 			wErr := outerWS.WriteMessage(websocket.BinaryMessage, enc)
 			outerWriteMu.Unlock()
 			if wErr != nil {
-				errCh <- wErr
 				return
 			}
 		}
 	}()
 
-	<-errCh
+	wg.Wait()
+}
+
+func formatUpstreamHTTPCloseReason(statusCode int, respBody []byte) string {
+	base := fmt.Sprintf("upstream_http_%d", statusCode)
+	trimmed := strings.TrimSpace(string(respBody))
+	if trimmed != "" {
+		var errObj struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(respBody, &errObj) == nil && strings.TrimSpace(errObj.Error) != "" {
+			base += ": " + strings.TrimSpace(errObj.Error)
+		} else {
+			base += ": " + trimmed
+		}
+	}
+	return truncateWSCloseReason(base)
+}
+
+func isForwardableWSCloseCode(code int) bool {
+	return code >= 1000 && code < 5000 &&
+		code != websocket.CloseNoStatusReceived &&
+		code != websocket.CloseAbnormalClosure &&
+		code != websocket.CloseTLSHandshake
+}
+
+func truncateWSCloseReason(reason string) string {
+	if len(reason) <= 123 {
+		return reason
+	}
+	for len(reason) > 123 {
+		_, size := utf8.DecodeLastRuneInString(reason)
+		if size <= 0 {
+			return reason[:123]
+		}
+		reason = reason[:len(reason)-size]
+	}
+	return reason
+}
+
+func forwardWSClose(dst *websocket.Conn, readErr error) bool {
+	var ce *websocket.CloseError
+	if !errors.As(readErr, &ce) || !isForwardableWSCloseCode(ce.Code) {
+		return false
+	}
+	reason := truncateWSCloseReason(ce.Text)
+	_ = dst.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(ce.Code, reason),
+		time.Now().Add(time.Second),
+	)
+	return true
 }
 
 func extractBearer(headers map[string]string) string {

@@ -342,6 +342,9 @@ func parseUpstreamPairError(statusCode int, body []byte) *HubPairError {
 // possesses its paired nodeToken via HMAC-SHA256 challenge-response before updating BaseURL.
 // This prevents a rogue LAN peer spoofing a node_id from tricking the Hub into leaking nodeToken.
 func (h *Hub) verifyAndMigrateNodeIP(existing NodeConfig, newBaseURL, newName string) bool {
+	if existing.Transport == TransportTunnel {
+		return false
+	}
 	newBaseURL = NormalizeBaseURL(newBaseURL)
 	if existing.ID == "" || existing.Token == "" || newBaseURL == "" || existing.BaseURL == newBaseURL {
 		return false

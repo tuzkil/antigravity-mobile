@@ -1,5 +1,6 @@
 package com.antigravity.mobile.data.service
 
+import android.util.Base64
 import com.antigravity.mobile.data.model.*
 import com.antigravity.mobile.ui.util.loc
 import kotlinx.coroutines.Dispatchers
@@ -9,7 +10,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.Call
@@ -627,14 +630,44 @@ suspend fun ApiClient.startBtwSideQuestion(
     question: String,
     quote: String? = null,
     stepIndex: Int? = null,
-    model: String? = null
+    model: String? = null,
+    images: List<Pair<ByteArray, String>> = emptyList(),
+    attachmentIds: List<String> = emptyList(),
+    slashCommands: List<String> = emptyList(),
+    contextItems: List<ContextMentionItem> = emptyList()
 ): Result<BtwStartResponse> {
+    val cleanSlashes = slashCommands
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.equals("btw", ignoreCase = true) }
     val payload = buildJsonObject {
         put("parentCascadeId", parentCascadeId)
         put("question", question)
         if (!quote.isNullOrBlank()) put("quote", quote)
         if (stepIndex != null && stepIndex >= 0) put("stepIndex", stepIndex)
         if (!model.isNullOrBlank()) put("model", model)
+        if (images.isNotEmpty()) {
+            putJsonArray("media") {
+                images.forEach { (bytes, mime) ->
+                    addJsonObject {
+                        put("inlineData", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        put("mimeType", mime)
+                    }
+                }
+            }
+        }
+        if (attachmentIds.isNotEmpty()) {
+            putJsonArray("attachments") {
+                attachmentIds.forEach { id -> addJsonObject { put("id", id) } }
+            }
+        }
+        if (cleanSlashes.isNotEmpty()) {
+            putJsonArray("slashCommands") {
+                cleanSlashes.forEach { add(JsonPrimitive(it)) }
+            }
+        }
+        if (contextItems.isNotEmpty()) {
+            put("contextItems", json.encodeToJsonElement(contextItems))
+        }
     }
     return p3PostJson("/gateway/btw/start", payload).mapCatching { body ->
         json.decodeFromString<BtwStartResponse>(body)

@@ -1106,6 +1106,67 @@ fun ChatScreen(
             onError = { err -> phase3Notice = err }
         )
     }
+    val dispatchComposerSend: (String) -> Unit = { effectiveText ->
+        val trimmedSend = effectiveText.trim()
+        val btw = com.antigravity.mobile.data.model.SlashCommandFilter.extractBtwSubmission(
+            text = trimmedSend,
+            selectedCommands = uiState.selectedSlashCommands,
+            availableCommands = uiState.slashCommands
+        )
+        if (btw == null) {
+            val hasBlockingFiles = uiState.selectedFiles.any {
+                it.state == com.antigravity.mobile.data.model.UploadState.FAILED || !it.isUploaded
+            }
+            if (!hasBlockingFiles) {
+                isInputExpanded = false
+            }
+            viewModel.sendCurrentMessage()
+        } else {
+            val hasExtraPayload = btw.question.isNotEmpty() ||
+                uiState.selectedImages.isNotEmpty() ||
+                uiState.selectedFiles.isNotEmpty() ||
+                uiState.selectedContextItems.isNotEmpty() ||
+                btw.remainingSlashCommands.isNotEmpty()
+            if (!hasExtraPayload) {
+                viewModel.onInputTextChanged("")
+                viewModel.clearSlashCommands()
+                isInputExpanded = false
+                btwAnchorStepIndex = null
+                btwAnchorPreview = null
+                showBtwSheet = true
+            } else {
+                val parentId = uiState.cascadeId
+                val isDraftParent = parentId.isBlank() || parentId.startsWith("local_draft_") || parentId.startsWith("draft_")
+                val hasBlockingFiles = uiState.selectedFiles.any {
+                    it.state == com.antigravity.mobile.data.model.UploadState.FAILED || !it.isUploaded
+                }
+                if (!isDraftParent && !hasBlockingFiles && !uiState.isStartingBtw) {
+                    isInputExpanded = false
+                }
+                val imagesSnapshot = uiState.selectedImages
+                val filesSnapshot = uiState.selectedFiles
+                val slashesSnapshot = uiState.selectedSlashCommands
+                val contextSnapshot = uiState.selectedContextItems
+                coroutineScope.launch {
+                    viewModel.startBtwAndOpen(
+                        question = btw.question,
+                        images = imagesSnapshot,
+                        files = filesSnapshot,
+                        slashCommands = btw.remainingSlashCommands.map { it.name },
+                        slashOptions = slashesSnapshot,
+                        contextItems = contextSnapshot,
+                        restoreInputText = trimmedSend,
+                        clearDraftOnStart = true
+                    ) { newId, newTitle ->
+                        preserveScrollOnReturn = true
+                        savedScrollIndex = listState.firstVisibleItemIndex
+                        savedScrollOffset = listState.firstVisibleItemScrollOffset
+                        onOpenConversation(newId, newTitle)
+                    }
+                }
+            }
+        }
+    }
     val dictationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -3476,7 +3537,7 @@ fun ChatScreen(
                                     onSend = {
                                         if (inputText.isNotBlank() || uiState.selectedImages.isNotEmpty() || uiState.selectedFiles.isNotEmpty() || uiState.selectedSlashCommands.isNotEmpty() || uiState.selectedContextItems.isNotEmpty()) {
                                             dismissKeyboard()
-                                            viewModel.sendCurrentMessage()
+                                            dispatchComposerSend(inputText)
                                         }
                                     }
                                 ),
@@ -3627,34 +3688,6 @@ fun ChatScreen(
                                             )
                                             .clickable(enabled = isEnabled) {
                                                 dismissKeyboard()
-                                                val performSend: (String) -> Unit = { effectiveText ->
-                                                    val trimmedSend = effectiveText.trim()
-                                                    val slashCmds = uiState.selectedSlashCommands
-                                                    val isSlashBtw = slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)
-                                                    val isTypedBtw = slashCmds.isEmpty() && (trimmedSend == "/btw" || trimmedSend.startsWith("/btw "))
-                                                    if (uiState.selectedImages.isEmpty() && uiState.selectedFiles.isEmpty() && (isSlashBtw || isTypedBtw)) {
-                                                        val q = if (isSlashBtw) trimmedSend else trimmedSend.drop(4).trim()
-                                                        viewModel.onInputTextChanged("")
-                                                        viewModel.clearSlashCommands()
-                                                        val cid = uiState.cascadeId
-                                                        if (q.isEmpty() || cid.isBlank() || cid.startsWith("local_draft_")) {
-                                                            btwAnchorStepIndex = null
-                                                            btwAnchorPreview = null
-                                                            showBtwSheet = true
-                                                        } else {
-                                                            coroutineScope.launch {
-                                                                viewModel.startBtwAndOpen(question = q) { newId, newTitle ->
-                                                                    preserveScrollOnReturn = true
-                                                                    savedScrollIndex = listState.firstVisibleItemIndex
-                                                                    savedScrollOffset = listState.firstVisibleItemScrollOffset
-                                                                    onOpenConversation(newId, newTitle)
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        viewModel.sendCurrentMessage()
-                                                    }
-                                                }
                                                 if (isDictating || isDictationFinalizing) {
                                                     coroutineScope.launch {
                                                         val flushed = dictationManager.stopAndFlush()
@@ -3662,10 +3695,10 @@ fun ChatScreen(
                                                         if (finalDraft != inputText) {
                                                             viewModel.onInputTextChanged(finalDraft)
                                                         }
-                                                        performSend(finalDraft)
+                                                        dispatchComposerSend(finalDraft)
                                                     }
                                                 } else {
-                                                    performSend(inputText)
+                                                    dispatchComposerSend(inputText)
                                                 }
                                             },
                                         contentAlignment = Alignment.Center
@@ -4691,33 +4724,7 @@ fun ChatScreen(
                                         .clickable(enabled = overlaySendEnabled) {
                                             haptic.light()
                                             dismissKeyboard()
-                                            isInputExpanded = false
-                                            val trimmedSend = inputText.trim()
-                                            val slashCmds = uiState.selectedSlashCommands
-                                            val isSlashBtw = slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)
-                                            val isTypedBtw = slashCmds.isEmpty() && (trimmedSend == "/btw" || trimmedSend.startsWith("/btw "))
-                                            if (uiState.selectedImages.isEmpty() && uiState.selectedFiles.isEmpty() && uiState.selectedContextItems.isEmpty() && (isSlashBtw || isTypedBtw)) {
-                                                val q = if (isSlashBtw) trimmedSend else trimmedSend.drop(4).trim()
-                                                viewModel.onInputTextChanged("")
-                                                viewModel.clearSlashCommands()
-                                                val cid = uiState.cascadeId
-                                                if (q.isEmpty() || cid.isBlank() || cid.startsWith("local_draft_")) {
-                                                    btwAnchorStepIndex = null
-                                                    btwAnchorPreview = null
-                                                    showBtwSheet = true
-                                                } else {
-                                                    coroutineScope.launch {
-                                                        viewModel.startBtwAndOpen(question = q) { newId, newTitle ->
-                                                            preserveScrollOnReturn = true
-                                                            savedScrollIndex = listState.firstVisibleItemIndex
-                                                            savedScrollOffset = listState.firstVisibleItemScrollOffset
-                                                            onOpenConversation(newId, newTitle)
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                viewModel.sendCurrentMessage()
-                                            }
+                                            dispatchComposerSend(inputText)
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {

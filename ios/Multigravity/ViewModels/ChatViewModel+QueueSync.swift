@@ -367,7 +367,7 @@ extension ChatViewModel {
     }
 
     @MainActor
-    private func restoreDraftAfterFailure(
+    func restoreDraftAfterFailure(
         targetDraftKey: String,
         isCurrentSession: Bool,
         text: String,

@@ -22,7 +22,7 @@ func TestBuildSlashCommandTables(t *testing.T) {
 	raw := []upstreamSlashCommand{
 		mk("plan", "SLASH_COMMAND_TYPE_SYSTEM", "ballot"),
 		mk("zeta-skill", "SLASH_COMMAND_TYPE_SKILL", "z"),
-		mk("schedule", "SLASH_COMMAND_TYPE_SYSTEM", "schedule"), // 隐藏
+		mk("schedule", "SLASH_COMMAND_TYPE_SYSTEM", "schedule"),  // 隐藏
 		mk("automation", "SLASH_COMMAND_TYPE_SKILL", "schedule"), // 定时任务创建向导：开放给移动端
 		mk("alpha-skill", "SLASH_COMMAND_TYPE_SKILL", "a"),
 		mk("goal", "SLASH_COMMAND_TYPE_SYSTEM", "timer"),
@@ -416,4 +416,255 @@ func TestSlashCommandsUsageCountPropagation(t *testing.T) {
 	if byName["bird-twitter"] != 1 {
 		t.Errorf("bird-twitter usageCount = %d, want 1 (all=%v)", byName["bird-twitter"], byName)
 	}
+}
+
+func TestBuildSlashCommandTablesSystemEnumType(t *testing.T) {
+	_, info := buildSlashCommandTables(nil)
+	for _, name := range []string{"workflow", "btw"} {
+		raw, ok := info[name]
+		if !ok {
+			t.Fatalf("missing synthetic command %q", name)
+		}
+		var parsed map[string]interface{}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("unmarshal %q: %v", name, err)
+		}
+		if got, _ := parsed["type"].(string); got != "SLASH_COMMAND_TYPE_SYSTEM" {
+			t.Fatalf("%s type = %q, want SLASH_COMMAND_TYPE_SYSTEM", name, got)
+		}
+		if strings.Contains(string(raw), `"COMMAND_TYPE_SYSTEM"`) {
+			t.Fatalf("%s still contains invalid COMMAND_TYPE_SYSTEM: %s", name, string(raw))
+		}
+	}
+}
+
+func TestWorkflowForwardingUsesSlashCommandTypeSystem(t *testing.T) {
+	var calls int32
+	var sent map[string]interface{}
+	p := newSlashTestProxy(t, &calls, &sent)
+
+	rec := doSend(p, `{"cascadeId":"c-wf","items":[{"item":{"slashCommand":{"info":{"name":"workflow"}}}},{"text":" run stage"}]}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	items, _ := sent["items"].([]interface{})
+	if len(items) != 2 {
+		t.Fatalf("items = %v", sent["items"])
+	}
+	info := items[0].(map[string]interface{})["item"].(map[string]interface{})["slashCommand"].(map[string]interface{})["info"].(map[string]interface{})
+	if info["type"] != "SLASH_COMMAND_TYPE_SYSTEM" {
+		t.Fatalf("workflow info.type = %v, want SLASH_COMMAND_TYPE_SYSTEM", info["type"])
+	}
+}
+
+func TestExpandSlashCommandsRejectsSyntheticBtwDirectly(t *testing.T) {
+	var calls int32
+	var sent map[string]interface{}
+	p := newSlashTestProxy(t, &calls, &sent)
+
+	rawMap := map[string]interface{}{
+		"items": []interface{}{
+			map[string]interface{}{
+				"item": map[string]interface{}{
+					"slashCommand": map[string]interface{}{
+						"info": map[string]interface{}{"name": "btw"},
+					},
+				},
+			},
+		},
+	}
+	_, err := p.expandSlashCommands(t.Context(), rawMap)
+	if err == nil || !strings.Contains(err.Error(), "btw") {
+		t.Fatalf("expected synthetic btw rejection, got err=%v", err)
+	}
+}
+
+func newSyntheticBtwTestProxy(t *testing.T, handler http.HandlerFunc) *Proxy {
+	t.Helper()
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	p := NewProxy(inspector.NewInspector(5 * time.Second))
+	p.updateUpstream(inspector.InstanceInfo{PID: 1, Port: srv.Listener.Addr().(*net.TCPAddr).Port, CSRFToken: "t", IsHealthy: true})
+	return p
+}
+
+func TestSendUserCascadeMessageSyntheticBtwSafeguard(t *testing.T) {
+	setupInbox(t)
+	att := decodeAttachment(t, upload(t, "notes.txt", []byte("btw attachment content")))
+
+	t.Run("routes main cascade btw with attachments, media, contextItems, and extra slash to SIDE_QUESTION", func(t *testing.T) {
+		var startCalls int32
+		var startBody map[string]interface{}
+		var sentBody map[string]interface{}
+		p := newSyntheticBtwTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/GetSlashCommands"):
+				_, _ = w.Write([]byte(`{"commands":[{"info":{"name":"plan","type":"SLASH_COMMAND_TYPE_SYSTEM","icon":"ballot","modelFacingText":"<PLAN>think</PLAN>"},"title":"plan","description":"Plan"}]}`))
+			case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+				atomic.AddInt32(&startCalls, 1)
+				_ = json.NewDecoder(r.Body).Decode(&startBody)
+				_, _ = w.Write([]byte(`{"cascadeId":"side-legacy-1"}`))
+			case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+				_ = json.NewDecoder(r.Body).Decode(&sentBody)
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		})
+		defer defaultBtwTracker.remove("side-legacy-1")
+
+		reqBody, _ := json.Marshal(map[string]interface{}{
+			"cascadeId": "main-legacy-1",
+			"items": []interface{}{
+				map[string]interface{}{"item": map[string]interface{}{"slashCommand": map[string]interface{}{"info": map[string]interface{}{"name": "btw"}}}},
+				map[string]interface{}{"text": " "},
+				map[string]interface{}{"item": map[string]interface{}{"slashCommand": map[string]interface{}{"info": map[string]interface{}{"name": "plan"}}}},
+				map[string]interface{}{"text": " explain this"},
+			},
+			"attachments": []interface{}{map[string]interface{}{"id": att.ID}},
+			"contextItems": []interface{}{
+				map[string]interface{}{"id": "f1", "type": "file", "label": "main.go", "path": "/tmp/main.go"},
+			},
+		})
+		rec := doSend(p, string(reqBody), nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if atomic.LoadInt32(&startCalls) != 1 {
+			t.Fatalf("StartCascade calls = %d, want 1", startCalls)
+		}
+		if startBody["trajectoryType"] != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
+			t.Fatalf("trajectoryType = %v, want CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION", startBody["trajectoryType"])
+		}
+		if sentBody["cascadeId"] != "side-legacy-1" {
+			t.Fatalf("sent cascadeId = %v, want side-legacy-1", sentBody["cascadeId"])
+		}
+		if _, hasAtt := sentBody["attachments"]; hasAtt {
+			t.Fatalf("attachments field should be stripped before LS")
+		}
+		if _, hasCtx := sentBody["contextItems"]; hasCtx {
+			t.Fatalf("contextItems field should be stripped before LS")
+		}
+		items, _ := sentBody["items"].([]interface{})
+		var itemsBuf strings.Builder
+		enc := json.NewEncoder(&itemsBuf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(items)
+		itemsStr := itemsBuf.String()
+		if strings.Contains(itemsStr, `"name":"btw"`) {
+			t.Fatalf("synthetic btw must never be forwarded to LS: %s", itemsStr)
+		}
+		if !strings.Contains(itemsStr, `"<PLAN>think</PLAN>"`) {
+			t.Fatalf("remaining plan slash command not expanded: %s", itemsStr)
+		}
+		if !strings.Contains(itemsStr, `"file:///tmp/main.go"`) {
+			t.Fatalf("contextItems not normalized into items: %s", itemsStr)
+		}
+		if !strings.Contains(itemsStr, "notes.txt") {
+			t.Fatalf("attachment block missing from items: %s", itemsStr)
+		}
+	})
+
+	t.Run("rejects btw-only empty payload with 400 and never calls LS", func(t *testing.T) {
+		var startCalls, sendCalls int32
+		p := newSyntheticBtwTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/GetSlashCommands"):
+				_, _ = w.Write([]byte(`{"commands":[{"info":{"name":"plan","type":"SLASH_COMMAND_TYPE_SYSTEM"},"title":"plan"}]}`))
+			case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+				atomic.AddInt32(&startCalls, 1)
+				_, _ = w.Write([]byte(`{"cascadeId":"should-not-exist"}`))
+			case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+				atomic.AddInt32(&sendCalls, 1)
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		})
+		rec := doSend(p, `{"cascadeId":"main-empty","items":[{"item":{"slashCommand":{"info":{"name":"btw"}}}}]}`, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get(HeaderMgyError) != ErrCodeInvalidSlashCommand {
+			t.Fatalf("X-Mgy-Error = %q, want %q", rec.Header().Get(HeaderMgyError), ErrCodeInvalidSlashCommand)
+		}
+		if startCalls != 0 || sendCalls != 0 {
+			t.Fatalf("expected zero LS calls, got start=%d send=%d", startCalls, sendCalls)
+		}
+	})
+
+	t.Run("inside existing side question strips synthetic btw and forwards to side cascade", func(t *testing.T) {
+		defaultBtwTracker.record(BtwSideQuestionEntry{
+			CascadeID:       "side-existing-1",
+			ParentCascadeID: "main-parent-1",
+			Title:           "Side",
+		})
+		defer defaultBtwTracker.remove("side-existing-1")
+
+		var startCalls int32
+		var sentBody map[string]interface{}
+		p := newSyntheticBtwTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/GetSlashCommands"):
+				_, _ = w.Write([]byte(`{"commands":[{"info":{"name":"plan","type":"SLASH_COMMAND_TYPE_SYSTEM"},"title":"plan"}]}`))
+			case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+				atomic.AddInt32(&startCalls, 1)
+				_, _ = w.Write([]byte(`{"cascadeId":"unexpected"}`))
+			case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+				_ = json.NewDecoder(r.Body).Decode(&sentBody)
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		})
+		rec := doSend(p, `{"cascadeId":"side-existing-1","items":[{"item":{"slashCommand":{"info":{"name":"btw"}}}},{"text":" follow up"}]}`, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if startCalls != 0 {
+			t.Fatalf("must not spawn nested StartCascade inside side question, calls=%d", startCalls)
+		}
+		if sentBody["cascadeId"] != "side-existing-1" {
+			t.Fatalf("cascadeId = %v, want side-existing-1", sentBody["cascadeId"])
+		}
+		items, _ := sentBody["items"].([]interface{})
+		if len(items) != 1 || items[0].(map[string]interface{})["text"] != "follow up" {
+			t.Fatalf("unexpected cleaned items: %v", items)
+		}
+	})
+
+	t.Run("upstream native btw passes through untouched", func(t *testing.T) {
+		var startCalls int32
+		var sentBody map[string]interface{}
+		p := newSyntheticBtwTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/GetSlashCommands"):
+				_, _ = w.Write([]byte(`{"commands":[{"info":{"name":"btw","type":"SLASH_COMMAND_TYPE_SYSTEM","modelFacingText":"<NATIVE_BTW>"},"title":"btw"}]}`))
+			case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+				atomic.AddInt32(&startCalls, 1)
+				_, _ = w.Write([]byte(`{"cascadeId":"unexpected"}`))
+			case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+				_ = json.NewDecoder(r.Body).Decode(&sentBody)
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		})
+		rec := doSend(p, `{"cascadeId":"main-native","items":[{"item":{"slashCommand":{"info":{"name":"btw"}}}},{"text":" native"}]}`, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if startCalls != 0 {
+			t.Fatalf("native upstream btw must not intercept StartCascade, calls=%d", startCalls)
+		}
+		items, _ := sentBody["items"].([]interface{})
+		info := items[0].(map[string]interface{})["item"].(map[string]interface{})["slashCommand"].(map[string]interface{})["info"].(map[string]interface{})
+		if info["modelFacingText"] != "<NATIVE_BTW>" {
+			t.Fatalf("expected native btw info forwarded, got %v", info)
+		}
+	})
 }

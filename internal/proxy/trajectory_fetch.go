@@ -104,7 +104,7 @@ func (p *Proxy) fetchUpstreamTrajectoryWithContext(ctx context.Context, cascadeI
 			tc.trajCacheMu.Lock()
 			delete(tc.trajCache, cascadeID)
 			tc.trajCacheMu.Unlock()
-			trajFlights.forget(cascadeID)
+			trajFlights.forget(trajFlightKey(port, cascadeID))
 			if retryResp, retryErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(ctx, cascadeID, port, token, 0); retryErr == nil && retryResp != nil {
 				return retryResp, nil
 			}
@@ -527,12 +527,16 @@ func (p *Proxy) fetchUpstreamTrajectoryWithMaxAgeContext(ctx context.Context, ca
 	// Coalesce concurrent cache misses for the same cascade into one upstream request,
 	// using a detached 10s upstream context so a short-deadline caller (e.g. 500ms probe)
 	// cannot cancel a shared in-flight fetch for stream subscribers.
-	return trajFlights.doCtx(ctx, cascadeID, func(upCtx context.Context) (*upstreamTrajectoryResp, error) {
+	return trajFlights.doCtx(ctx, trajFlightKey(port, cascadeID), func(upCtx context.Context) (*upstreamTrajectoryResp, error) {
 		return p.fetchUpstreamTrajectoryUncached(upCtx, cascadeID, port, token)
 	})
 }
 
-// trajFlightGroup is a minimal singleflight keyed by cascade ID.
+func trajFlightKey(port int, cascadeID string) string {
+	return fmt.Sprintf("%d:%s", port, cascadeID)
+}
+
+// trajFlightGroup is a minimal singleflight keyed by port:cascadeID.
 type trajFlightGroup struct {
 	mu    sync.Mutex
 	calls map[string]*trajFlightCall
@@ -551,6 +555,24 @@ var trajFlights = &trajFlightGroup{calls: make(map[string]*trajFlightCall)}
 func (g *trajFlightGroup) forget(key string) {
 	g.mu.Lock()
 	delete(g.calls, key)
+	g.mu.Unlock()
+}
+
+// forgetCascade detaches all in-flight calls for cascadeID across all upstream ports.
+func (g *trajFlightGroup) forgetCascade(cascadeID string) {
+	if cascadeID == "" {
+		return
+	}
+	g.mu.Lock()
+	for k := range g.calls {
+		if k == cascadeID {
+			delete(g.calls, k)
+			continue
+		}
+		if _, cid, ok := strings.Cut(k, ":"); ok && cid == cascadeID {
+			delete(g.calls, k)
+		}
+	}
 	g.mu.Unlock()
 }
 
@@ -1959,4 +1981,3 @@ func parseDurationToSec(s string) float64 {
 	}
 	return 0
 }
-

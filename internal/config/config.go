@@ -28,6 +28,7 @@ type NotificationConfig struct {
 	LiveActivityPushEnabled bool   // Enable remote Dynamic Island / Live Activity updates via APNs
 	PushStorePath           string // Persisted push token store path (defaults to ~/.multigravity/push_devices.json)
 	PushRedact              bool   // Strip session titles, commands, paths, and text previews from outgoing push relays
+	PushRedactKeepLabel     bool   // Retain gateway/node label under PushRedact when explicitly opted in via MGY_PUSH_REDACT_KEEP_LABEL=1
 
 	// FCM (Android Push) fields
 	FCMEnabled     bool
@@ -186,6 +187,7 @@ func GetNotificationConfig() NotificationConfig {
 	}
 
 	pushRedact := envBoolAny("MGY_PUSH_REDACT", "PUSH_REDACT", "APNS_REDACT")
+	pushRedactKeepLabel := envBoolAny("MGY_PUSH_REDACT_KEEP_LABEL", "PUSH_REDACT_KEEP_LABEL")
 
 	return NotificationConfig{
 		Enabled:                 enabled,
@@ -198,6 +200,7 @@ func GetNotificationConfig() NotificationConfig {
 		LiveActivityPushEnabled: liveActivityPushEnabled,
 		PushStorePath:           pushStorePath,
 		PushRedact:              pushRedact,
+		PushRedactKeepLabel:     pushRedactKeepLabel,
 		FCMEnabled:              fcmEnabled,
 		FCMServerKey:            fcmServerKey,
 		FCMDeviceToken:          fcmDeviceToken,

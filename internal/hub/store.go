@@ -202,6 +202,15 @@ func (s *Store) UpsertNode(cfg NodeConfig) (NodeConfig, error) {
 		if cfg.Version == "" {
 			cfg.Version = prev.Version
 		}
+		if cfg.Transport == "" {
+			cfg.Transport = prev.Transport
+		}
+		if !cfg.ReadOnly {
+			cfg.ReadOnly = prev.ReadOnly
+		}
+		if len(cfg.DenyPaths) == 0 && len(prev.DenyPaths) > 0 {
+			cfg.DenyPaths = append([]string(nil), prev.DenyPaths...)
+		}
 		if !prev.AddedAt.IsZero() {
 			cfg.AddedAt = prev.AddedAt
 		}

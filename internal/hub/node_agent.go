@@ -20,22 +20,25 @@ import (
 
 // NodeAgentOptions configures a LAN mgy gateway (standalone or dedicated `mgy node`) participating in Hub discovery/pairing.
 type NodeAgentOptions struct {
-	DataDir           string
-	NodeName          string
-	HTTPPort          int
-	AdvertiseBaseURL  string // optional explicit LAN URL (e.g. "http://192.168.50.12:58900")
-	Version           string
-	HubURL            string // optional static Hub URL; if empty in node mode, auto-discovers via UDP
-	HubSecret         string
-	JoinCode          string
-	DiscoveryPort     int
-	DisableDiscovery  bool
-	ListenLoopback    bool // when true in PassiveStandalone mode, skip LAN UDP discovery
-	PassiveStandalone bool // true for ordinary `mgy`: passive discovery only, requires secondary pair code
-	IsLSHealthy       func() bool
-	Notifier          *notifier.Notifier
-	OnRelayActivated  func()                                   // optional hook invoked when Hub push relay is hot-enabled
-	OnPairPrompt      func(hubName, requesterIP, code string)  // optional override for terminal prompt (useful in tests)
+	DataDir            string
+	NodeName           string
+	HTTPPort           int
+	AdvertiseBaseURL   string // optional explicit LAN URL (e.g. "http://192.168.50.12:58900")
+	Version            string
+	HubURL             string // optional static Hub URL; if empty in node mode, auto-discovers via UDP
+	HubSecret          string
+	JoinCode           string
+	DiscoveryPort      int
+	DisableDiscovery   bool
+	UseTunnel          bool   // force outbound reverse WSS/yamux tunnel to Hub
+	LocalTarget        string // local HTTP addr forwarded by tunnel (defaults to 127.0.0.1:HTTPPort)
+	InsecureSkipVerify bool   // skip TLS verification for self-signed reverse-proxy Hub URLs
+	ListenLoopback     bool   // when true in PassiveStandalone mode, skip LAN UDP discovery
+	PassiveStandalone  bool   // true for ordinary `mgy`: passive discovery only, requires secondary pair code
+	IsLSHealthy        func() bool
+	Notifier           *notifier.Notifier
+	OnRelayActivated   func()                                  // optional hook invoked when Hub push relay is hot-enabled
+	OnPairPrompt       func(hubName, requesterIP, code string) // optional override for terminal prompt (useful in tests)
 }
 
 // NodeAgent runs on a LAN mgy gateway: it authenticates incoming Hub requests via dedicated node tokens,
@@ -71,7 +74,7 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 		changed = true
 	}
 	if !opts.PassiveStandalone {
-		if hubURL := NormalizeBaseURL(opts.HubURL); hubURL != "" && creds.HubURL != hubURL {
+		if hubURL := NormalizeHubHTTPURL(opts.HubURL); hubURL != "" && creds.HubURL != hubURL {
 			creds.HubURL = hubURL
 			changed = true
 		}
@@ -100,9 +103,14 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 		linkMap[lk.HubID] = lk
 	}
 
+	client := &http.Client{Transport: newNodeTransport(), Timeout: 4 * time.Second}
+	if !opts.PassiveStandalone {
+		client = newNodeAgentHTTPClient(opts.InsecureSkipVerify)
+	}
+
 	a := &NodeAgent{
 		opts:        opts,
-		client:      &http.Client{Transport: newNodeTransport(), Timeout: 4 * time.Second},
+		client:      client,
 		creds:       creds,
 		links:       linkMap,
 		challenges:  make(map[string]*hubPairChallenge),
@@ -239,6 +247,10 @@ func (a *NodeAgent) Start(ctx context.Context) {
 		return
 	}
 
+	if a.shouldUseTunnel() {
+		go a.runTunnelLoop(ctx)
+	}
+
 	// If an explicit or persisted Hub URL is configured in `mgy node` mode, register immediately and retry until joined.
 	go func() {
 		tryJoin := func() {
@@ -270,7 +282,7 @@ func (a *NodeAgent) Start(ctx context.Context) {
 
 // RegisterWithHub registers this node with the specified Hub URL using HubSecret or JoinCode (`mgy node` mode).
 func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
-	hubURL = NormalizeBaseURL(hubURL)
+	hubURL = NormalizeHubHTTPURL(hubURL)
 	if hubURL == "" {
 		return fmt.Errorf("hub url is required")
 	}
@@ -288,13 +300,23 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 		return fmt.Errorf("hub secret or join code is required to register")
 	}
 
+	advURL := NormalizeBaseURL(a.opts.AdvertiseBaseURL)
+	advPort := a.opts.HTTPPort
+	transportMode := TransportLAN
+	if a.shouldUseTunnel() {
+		transportMode = TransportTunnel
+		advURL = ""
+		advPort = 0
+	}
+
 	reqPayload := RegisterNodeRequest{
 		NodeID:    creds.NodeID,
 		Name:      creds.NodeName,
-		BaseURL:   NormalizeBaseURL(a.opts.AdvertiseBaseURL),
-		Port:      a.opts.HTTPPort,
+		BaseURL:   advURL,
+		Port:      advPort,
 		OS:        runtime.GOOS,
 		Version:   a.opts.Version,
+		Transport: transportMode,
 		Secret:    secret,
 		JoinCode:  code,
 		NodeToken: creds.NodeToken,
@@ -363,7 +385,7 @@ func (a *NodeAgent) eventTargets() (nodeID, nodeName string, targets []hubEventT
 	nodeName = a.creds.NodeName
 	seen := make(map[string]bool)
 	add := func(u, tok string) {
-		u = NormalizeBaseURL(u)
+		u = NormalizeHubHTTPURL(u)
 		tok = strings.TrimSpace(tok)
 		if u == "" || tok == "" {
 			return

@@ -450,3 +450,12 @@ func msgRedactedLiveActivityHighRiskFor(lang string) string {
 		"高リスク承認待ち",
 	)
 }
+
+func msgRedactedForwardedBodyFor(lang string) string {
+	return i18n.T4For(i18n.ResolveLang(lang),
+		"收到一条新通知，请打开客户端查看。",
+		"收到一條新通知，請開啟用戶端檢視。",
+		"New notification. Open app to review.",
+		"新しい通知があります。アプリで確認してください。",
+	)
+}

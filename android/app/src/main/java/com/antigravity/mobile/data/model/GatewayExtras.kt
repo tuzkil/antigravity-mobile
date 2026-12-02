@@ -1182,6 +1182,97 @@ object SlashCommandFilter {
         }
         return prefix + rest
     }
+
+    data class BtwSubmission(
+        val question: String,
+        val remainingSlashCommands: List<SlashCommandOption>
+    )
+
+    /**
+     * 提取 `/btw` 旁路快问意图与附带的其他斜杠命令（同时支持胶囊选择与手打 `/btw` / 多斜杠组合）。
+     * 仅匹配严格命令 token（`^[A-Za-z0-9_-]+$`），确保 `/Users/foo` 等路径保留在正文里。
+     */
+    fun extractBtwSubmission(
+        text: String,
+        selectedCommands: List<SlashCommandOption>,
+        availableCommands: List<SlashCommandOption>
+    ): BtwSubmission? {
+        val trimmed = text.trim()
+        val hasSelectedBtw = selectedCommands.any { it.name.equals("btw", ignoreCase = true) }
+
+        var remaining = trimmed
+        val typedCommands = mutableListOf<SlashCommandOption>()
+        var hasTypedBtw = false
+
+        fun isValidSlashToken(token: String): Boolean {
+            if (token.isEmpty()) return false
+            for (ch in token) {
+                val ok = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '-' || ch == '_'
+                if (!ok) return false
+            }
+            return true
+        }
+
+        fun leadingSlashRunContainsBtw(cursor: String): Boolean {
+            var scan = cursor
+            while (scan.startsWith("/")) {
+                val after = scan.substring(1)
+                val tok = after.takeWhile { !it.isWhitespace() }
+                if (!isValidSlashToken(tok)) return false
+                if (tok.equals("btw", ignoreCase = true)) {
+                    return true
+                }
+                scan = after.substring(tok.length).trimStart()
+            }
+            return false
+        }
+
+        while (remaining.startsWith("/")) {
+            val afterSlash = remaining.substring(1)
+            val token = afterSlash.takeWhile { !it.isWhitespace() }
+            if (!isValidSlashToken(token)) break
+            val afterToken = afterSlash.substring(token.length).trimStart()
+
+            if (token.equals("btw", ignoreCase = true)) {
+                hasTypedBtw = true
+                remaining = afterToken
+                continue
+            }
+
+            val known = availableCommands.firstOrNull { it.name.equals(token, ignoreCase = true) }
+            if (known != null) {
+                typedCommands.add(known)
+                remaining = afterToken
+                continue
+            }
+
+            if (availableCommands.isEmpty() && leadingSlashRunContainsBtw(afterToken)) {
+                typedCommands.add(SlashCommandOption(name = token, title = token, description = "", kind = "system"))
+                remaining = afterToken
+                continue
+            }
+            break
+        }
+
+        if (!hasSelectedBtw && !hasTypedBtw) {
+            return null
+        }
+
+        val merged = mutableListOf<SlashCommandOption>()
+        val seen = mutableSetOf<String>()
+        for (cmd in selectedCommands + typedCommands) {
+            val lower = cmd.name.lowercase()
+            if (lower == "btw") continue
+            if (seen.add(lower)) {
+                merged.add(cmd)
+            }
+        }
+
+        return BtwSubmission(
+            question = remaining.trim(),
+            remainingSlashCommands = merged
+        )
+    }
 }
 
 /** 用户消息中引用的斜杠命令 / 技能（由网关从 trajectory.userInput.items 提取）。 */

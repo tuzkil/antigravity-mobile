@@ -284,7 +284,13 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	hubURLFlag := fs.String("hub", os.Getenv("MGY_HUB_URL"), i18n.T("目标 Hub 局域网地址，如 http://192.168.50.10:58900", "Target Hub LAN URL, e.g. http://192.168.50.10:58900"))
 	hubCodeFlag := fs.String("code", os.Getenv("MGY_HUB_CODE"), i18n.T("加入 Hub 的 6 位加入码", "6-char Hub join code"))
 	discPortFlag := fs.Int("discovery-port", defaultDiscPort, i18n.T("局域网 UDP 发现端口（默认 58901）", "LAN UDP discovery port (default 58901)"))
+	defaultTunnel := os.Getenv("MGY_NODE_TUNNEL") == "1" || strings.EqualFold(os.Getenv("MGY_NODE_TUNNEL"), "true")
+	defaultInsecure := os.Getenv("MGY_HUB_INSECURE") == "1" || strings.EqualFold(os.Getenv("MGY_HUB_INSECURE"), "true")
 	noDiscFlag := fs.Bool("no-discovery", false, i18n.T("关闭局域网 UDP 自动发现", "Disable LAN UDP auto-discovery"))
+	tunnelFlag := fs.Bool("tunnel", defaultTunnel, i18n.T("强制通过出站 WSS/yamux 反向隧道接入 Hub", "Force outbound reverse WSS/yamux tunnel to Hub"))
+	insecureFlag := fs.Bool("insecure", defaultInsecure, i18n.T("连接自签证书 Hub 时跳过 TLS 校验", "Skip TLS verification when dialing Hub"))
+	roDefaultFlag := fs.String("readonly-default", os.Getenv("MGY_HUB_READONLY_DEFAULT"), i18n.T("只读请求的默认节点", "Default node for read-only requests"))
+	writeDefaultFlag := fs.String("write-default", os.Getenv("MGY_HUB_WRITE_DEFAULT"), i18n.T("写入/创建操作的默认节点", "Default node for write/create operations"))
 	_ = fs.Parse(args)
 
 	hubCfg := hubLaunchConfig{
@@ -297,6 +303,10 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		HubURL:           strings.TrimSpace(*hubURLFlag),
 		DiscoveryPort:    *discPortFlag,
 		DisableDiscovery: *noDiscFlag,
+		UseTunnel:        *tunnelFlag,
+		InsecureTLS:      *insecureFlag,
+		ReadOnlyDefault:  strings.TrimSpace(*roDefaultFlag),
+		WriteDefault:     strings.TrimSpace(*writeDefaultFlag),
 	}
 	if strings.TrimSpace(*hubNodesFlag) != "" {
 		hubCfg.StaticNodes = append(hubCfg.StaticNodes, strings.TrimSpace(*hubNodesFlag))
@@ -684,6 +694,8 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 			DiscoveryPort:    hubCfg.DiscoveryPort,
 			DisableDiscovery: disableDiscovery,
 			AdvertiseURL:     lanAdvertiseURL,
+			ReadOnlyDefault:  hubCfg.ReadOnlyDefault,
+			WriteDefault:     hubCfg.WriteDefault,
 			Proxy:            p,
 			Inspector:        insp,
 			Notifier:         notif,
@@ -696,18 +708,20 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	} else {
 		passiveStandalone := hubCfg.Mode == modeStandalone
 		na, nErr := hub.NewNodeAgent(hub.NodeAgentOptions{
-			DataDir:           config.GetDataDir(),
-			NodeName:          gatewayName,
-			HTTPPort:          *port,
-			AdvertiseBaseURL:  lanAdvertiseURL,
-			Version:           Version,
-			HubURL:            hubCfg.HubURL,
-			HubSecret:         hubCfg.Secret,
-			JoinCode:          hubCfg.JoinCode,
-			DiscoveryPort:     hubCfg.DiscoveryPort,
-			DisableDiscovery:  disableDiscovery,
-			ListenLoopback:    listenLoopback,
-			PassiveStandalone: passiveStandalone,
+			DataDir:            config.GetDataDir(),
+			NodeName:           gatewayName,
+			HTTPPort:           *port,
+			AdvertiseBaseURL:   lanAdvertiseURL,
+			Version:            Version,
+			HubURL:             hubCfg.HubURL,
+			HubSecret:          hubCfg.Secret,
+			JoinCode:           hubCfg.JoinCode,
+			DiscoveryPort:      hubCfg.DiscoveryPort,
+			DisableDiscovery:   disableDiscovery,
+			UseTunnel:          hubCfg.UseTunnel,
+			InsecureSkipVerify: hubCfg.InsecureTLS,
+			ListenLoopback:     listenLoopback,
+			PassiveStandalone:  passiveStandalone,
 			IsLSHealthy: func() bool {
 				cur := insp.Current()
 				return cur != nil && cur.IsHealthy && cur.Port > 0
@@ -1127,8 +1141,12 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		if hubTarget == "" {
 			hubTarget = i18n.T("局域网自动发现中...", "LAN Auto-Discovering...")
 		}
-		fmt.Print(i18n.Sprintf("  ➜  节点模式:   %s (%s) -> Hub: %s\n",
-			"  ➜  Node Mode:    %s (%s) -> Hub: %s\n", nodeAgent.NodeName(), nodeAgent.NodeID(), hubTarget))
+		tunnelLabel := ""
+		if nodeAgent.IsTunnelEnabled() {
+			tunnelLabel = " [WSS/yamux]"
+		}
+		fmt.Print(i18n.Sprintf("  ➜  节点模式:   %s (%s) -> Hub: %s%s\n",
+			"  ➜  Node Mode:    %s (%s) -> Hub: %s%s\n", nodeAgent.NodeName(), nodeAgent.NodeID(), hubTarget, tunnelLabel))
 	} else if nodeAgent != nil && len(nodeAgent.ListHubLinks()) > 0 {
 		links := nodeAgent.ListHubLinks()
 		names := make([]string, 0, len(links))

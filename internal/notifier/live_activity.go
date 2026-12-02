@@ -17,12 +17,12 @@ import (
 )
 
 const (
-	liveActivityMinRoutineInterval  = 30 * time.Second
-	liveActivityFailBaseBackoff     = 15 * time.Second
-	liveActivityFailMaxBackoff      = 5 * time.Minute
-	liveActivityStaleTTL            = 30 * time.Minute
-	liveActivityEndDismissDelaySec  = 15
-	maxLiveActivityCoalesceWorkers  = 4
+	liveActivityMinRoutineInterval = 30 * time.Second
+	liveActivityFailBaseBackoff    = 15 * time.Second
+	liveActivityFailMaxBackoff     = 5 * time.Minute
+	liveActivityStaleTTL           = 30 * time.Minute
+	liveActivityEndDismissDelaySec = 15
+	maxLiveActivityCoalesceWorkers = 4
 	// MaxLiveActivityCards caps concurrent Live Activity cards (WAITING_APPROVAL > most recently active).
 	MaxLiveActivityCards  = 3
 	liveActivityMemberTTL = 90 * time.Second
@@ -69,7 +69,7 @@ type LiveActivityContentState struct {
 }
 
 type liveActivityTrack struct {
-	lastHashByDevice map[string]string    // deviceID -> last pushed ContentState hash
+	lastHashByDevice map[string]string // deviceID -> last pushed ContentState hash
 	lastStatus       string
 	lastPending      bool
 	lastSentAt       time.Time
@@ -80,23 +80,24 @@ type liveActivityTrack struct {
 
 // LiveActivityDispatcher translates Antigravity trajectory states into throttled, budget-aware APNs Live Activity pushes.
 type LiveActivityDispatcher struct {
-	mu               sync.Mutex
-	client           *APNsRelayClient
-	enabled          bool
-	redact           bool
-	gatewayID        string
-	gatewayName      string
-	nowFunc          func() time.Time
-	tracks           map[string]*liveActivityTrack  // cascadeID -> tracking state
-	endedAt          map[string]time.Time           // cascadeID -> recent EndSession timestamp
-	cascadeStripes   [64]sync.Mutex                 // fixed striped locks for per-cascade send serialization
-	members          map[string]*liveActivityMember // cascades admitted to hold a card (cap MaxLiveActivityCards)
+	mu                  sync.Mutex
+	client              *APNsRelayClient
+	enabled             bool
+	redact              bool
+	redactKeepLabel     bool
+	gatewayID           string
+	gatewayName         string
+	nowFunc             func() time.Time
+	tracks              map[string]*liveActivityTrack  // cascadeID -> tracking state
+	endedAt             map[string]time.Time           // cascadeID -> recent EndSession timestamp
+	cascadeStripes      [64]sync.Mutex                 // fixed striped locks for per-cascade send serialization
+	members             map[string]*liveActivityMember // cascades admitted to hold a card (cap MaxLiveActivityCards)
 	coalesceMu          sync.Mutex
 	pendingLatest       map[string]*proxy.TrajectoryDetails
 	detailsPreprocessor func(ctx context.Context, details *proxy.TrajectoryDetails, fallbackLang string)
 	activeStreamCheck   func(deviceID, cascadeID string) bool
-	coalesceInFlight map[string]bool
-	coalesceWorkers  int
+	coalesceInFlight    map[string]bool
+	coalesceWorkers     int
 }
 
 // SetActiveStreamChecker registers a callback reporting whether deviceID is actively streaming cascadeID
@@ -140,6 +141,26 @@ func (d *LiveActivityDispatcher) Redact() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.redact
+}
+
+// SetRedactKeepLabel controls whether GatewayLabel stays populated under Live Activity redaction.
+func (d *LiveActivityDispatcher) SetRedactKeepLabel(keep bool) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.redactKeepLabel = keep
+	d.mu.Unlock()
+}
+
+// RedactKeepLabel reports whether GatewayLabel stays populated under Live Activity redaction.
+func (d *LiveActivityDispatcher) RedactKeepLabel() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.redactKeepLabel
 }
 
 // admitLocked decides whether cascadeID may hold a card. Caller holds d.mu.
@@ -775,7 +796,7 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 			gwName := d.gatewayName
 			d.mu.Unlock()
 			gwLabel := ""
-			if target.ShowGatewayLabel && !redact {
+			if target.ShowGatewayLabel && (!redact || d.RedactKeepLabel()) {
 				gwLabel = strings.TrimSpace(target.GatewayLabel)
 				if gwLabel == "" {
 					gwLabel = gwName

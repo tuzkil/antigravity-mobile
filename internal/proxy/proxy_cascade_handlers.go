@@ -442,6 +442,24 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
+		// Normalize `@` contextItems into native TextOrScopeItem items[] before slash sanitization
+		// so contextItems[].scopeItem cannot inject unvalidated slashCommand entries past expandSlashCommands.
+		contextItemsApplied := appendNormalizedContextItems(rawMap)
+
+		// Legacy mobile safeguard: if synthetic "btw" was serialized in items[] (when upstream
+		// GetSlashCommands did not expose a native "btw" command), strip "btw" so LS never
+		// receives it, and transparently route main-cascade requests to SIDE_QUESTION below.
+		syntheticBtwStripped := false
+		syntheticBtwSideRoute := false
+		if containsSlashCommand(rawMap["items"], "btw") && !p.isUpstreamSlashCommand(r.Context(), "btw") {
+			if stripSlashCommandFromItems(rawMap, "btw") {
+				syntheticBtwStripped = true
+				if !defaultBtwTracker.isSideQuestion(cascadeID) {
+					syntheticBtwSideRoute = true
+				}
+			}
+		}
+
 		// Slash commands: swap the client's {name} for the authoritative info (modelFacingText etc.),
 		// and upgrade leading plain-text system commands (e.g. "/compact", "/plan ...").
 		slashApplied, slashErr := p.expandSlashCommands(r.Context(), rawMap)
@@ -458,9 +476,6 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		if _, queued := rawMap["deliveryStrategy"]; queued {
 			tagApplied = applyClientMessageTag(rawMap, clientMsgID)
 		}
-
-		// Normalize `@` contextItems into native TextOrScopeItem items[]
-		contextItemsApplied := appendNormalizedContextItems(rawMap)
 
 		// Short-window idempotency check: prevent duplicate triggers within 15 seconds
 		// PERF: use streaming hasher to avoid full string copy for sha256
@@ -533,10 +548,17 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
+		if syntheticBtwStripped && !hasPreparedBtwContent(rawMap) {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidSlashCommand)
+			writeJSONError(w, "invalid_argument: btw question or attachment is required", http.StatusBadRequest)
+			return
+		}
+
 		if clientMsgID == "" && cascadeID != "" && contentLen > 0 {
 			strategyKey := fmt.Sprintf("%v", rawMap["deliveryStrategy"])
 			dedupKey := fmt.Sprintf("%s:%s:%x", cascadeID, strategyKey, contentHasher.Sum(nil))
 			if p.checkAndRecordMessageDedup(dedupKey, 15*time.Second) {
+				upstreamSucceeded = true
 				slog.Info(fmt.Sprintf("[Proxy] Deduplicated repeat SendUserCascadeMessage for cascade %s (textLen=%d, hashDedup)", shortCascadeID(cascadeID), contentLen))
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Content-Length", "2")
@@ -556,6 +578,19 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
+		if syntheticBtwSideRoute {
+			if _, btwCode, btwErr := p.startBtwSideQuestionFromPreparedMap(r.Context(), cascadeID, targetModel, rawMap); btwErr != nil {
+				writeRPCError(w, btwCode, btwErr.Error())
+				return
+			}
+			upstreamSucceeded = true
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "2")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("{}"))
+			return
+		}
+
 		// PERF-1: detect upfront whether the body actually needs modification.
 		// If no model override and no cascadeConfigRaw cleanup needed, skip
 		// unmarshal→modify→remarshal which is expensive for large payloads.
@@ -563,7 +598,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		_, hasCfgRaw := rawMap["cascadeConfigRaw"]
 		_, hasCascadeCfg := rawMap["cascadeConfig"]
 		_, hasText := rawMap["text"]
-		needsModification := targetModel != "" || hasModel || hasCfgRaw || hasCascadeCfg || hasText || attachmentsApplied || slashApplied || clientIDApplied || tagApplied || imagesDropped || contextItemsApplied
+		needsModification := targetModel != "" || hasModel || hasCfgRaw || hasCascadeCfg || hasText || attachmentsApplied || slashApplied || syntheticBtwStripped || clientIDApplied || tagApplied || imagesDropped || contextItemsApplied
 
 		if !needsModification {
 			// No changes required — forward original bytes as-is.

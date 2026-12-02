@@ -247,7 +247,9 @@ func (h *Hub) handleDiscoveryPacket(pkt DiscoveryPacket, remote *net.UDPAddr) {
 	h.discMu.Unlock()
 
 	if secretMatch {
-		if existing, exists := h.store.GetNode(nodeID); !exists || existing.BaseURL != baseURL || existing.Name != name {
+		if existing, exists := h.store.GetNode(nodeID); exists && existing.Transport == TransportTunnel {
+			return
+		} else if !exists || existing.BaseURL != baseURL || existing.Name != name {
 			token := DeriveNodeToken(h.store.Secret(), nodeID)
 			cfg, err := h.store.UpsertNode(NodeConfig{
 				ID:      nodeID,
@@ -270,7 +272,7 @@ func (h *Hub) handleDiscoveryPacket(pkt DiscoveryPacket, remote *net.UDPAddr) {
 
 	// If an already-paired node (e.g. a standalone mgy bound via confirmation code) moved to a new DHCP IP,
 	// verify its identity via HMAC-SHA256 challenge-response before updating BaseURL — never send nodeToken to unverified IPs!
-	if existing, exists := h.store.GetNode(nodeID); exists && existing.Enabled && existing.Token != "" && existing.BaseURL != baseURL {
+	if existing, exists := h.store.GetNode(nodeID); exists && existing.Enabled && existing.Token != "" && existing.BaseURL != baseURL && existing.Transport != TransportTunnel {
 		go h.verifyAndMigrateNodeIP(existing, baseURL, name)
 	}
 }

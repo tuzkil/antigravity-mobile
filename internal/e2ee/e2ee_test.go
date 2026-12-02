@@ -963,3 +963,124 @@ func TestHandleRPC_ResponseOverflowGuard(t *testing.T) {
 		t.Fatalf("unexpected inner body: %s", string(bodyBytes))
 	}
 }
+
+func TestE2EE_WS_CloseFrameForwardingAndNon101HTTPRejection(t *testing.T) {
+	gwID, _ := GenerateIdentity()
+	cliID, _ := GenerateIdentity()
+	shared, _ := gwID.ECDH(cliID.PublicKeyB64())
+	salt, _ := RandomBytes(16)
+	devID := "dev_ws_close_fwd"
+	devToken := "tok_ws_close_fwd_123"
+	devKey := DeriveDeviceKey(shared, salt, devID)
+
+	wsUpgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	innerMux := http.NewServeMux()
+	innerMux.HandleFunc("/voice-4404", func(w http.ResponseWriter, r *http.Request) {
+		c, err := wsUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.WriteMessage(websocket.BinaryMessage, []byte("voice-disabled-frame"))
+		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4404, "voice_relay_disabled"), time.Now().Add(time.Second))
+	})
+	innerMux.HandleFunc("/utf8-long-close", func(w http.ResponseWriter, r *http.Request) {
+		c, err := wsUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		longReason := strings.Repeat("界", 50) // 150 bytes UTF-8
+		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, longReason[:123]), time.Now().Add(time.Second))
+	})
+	innerMux.HandleFunc("/http-400", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"missing terminalId"}`))
+	})
+	innerMux.HandleFunc("/http-404", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"unknown node"}`))
+	})
+	innerMux.HandleFunc("/http-403", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"disabled"}`))
+	})
+
+	localSrv := httptest.NewServer(innerMux)
+	defer localSrv.Close()
+	localAddr := strings.TrimPrefix(localSrv.URL, "http://")
+
+	h := &Handler{
+		Identity:      gwID,
+		LookupKey:     func(id string) ([]byte, bool) { return devKey, id == devID },
+		ValidateToken: func(raw string) (string, bool) { return devID, raw == devToken },
+		LocalWSAddr:   func() string { return localAddr },
+	}
+	outerSrv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
+	defer outerSrv.Close()
+
+	dialAndOpen := func(innerPath string) *websocket.Conn {
+		wsURL := "ws" + strings.TrimPrefix(outerSrv.URL, "http") + "/api/v1/e2ee/ws?d=" + devID
+		c, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err != nil {
+			t.Fatalf("dial outer ws for %s: %v", innerPath, err)
+		}
+		openJSON, _ := json.Marshal(WSOpenFrame{
+			Path:    innerPath,
+			Headers: map[string]string{"Authorization": "Bearer " + devToken},
+		})
+		encOpen, _ := Encrypt(devKey, openJSON, FrameAAD(devID, "ws-open"))
+		if err := c.WriteMessage(websocket.BinaryMessage, encOpen); err != nil {
+			_ = c.Close()
+			t.Fatalf("write open for %s: %v", innerPath, err)
+		}
+		return c
+	}
+
+	// 1. 4404 close frame forwarded after binary payload.
+	c4404 := dialAndOpen("/voice-4404")
+	defer c4404.Close()
+	mt, encFrame, err := c4404.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage {
+		t.Fatalf("read binary frame before 4404: mt=%d err=%v", mt, err)
+	}
+	plain, err := Decrypt(devKey, encFrame, FrameAAD(devID, "ws-s2c"))
+	if err != nil || string(plain[1:]) != "voice-disabled-frame" {
+		t.Fatalf("decrypt binary frame: err=%v plain=%q", err, string(plain))
+	}
+	_, _, closeErr := c4404.ReadMessage()
+	if !websocket.IsCloseError(closeErr, 4404) {
+		t.Fatalf("expected forwarded close code 4404, got %v", closeErr)
+	}
+
+	// 2. Non-101 HTTP rejections map cleanly instead of collapsing to 1011 upstream_ws_failed.
+	for _, tc := range []struct {
+		path     string
+		wantCode int
+	}{
+		{"/http-400", 4400},
+		{"/http-404", 4404},
+		{"/http-403", websocket.ClosePolicyViolation},
+	} {
+		c := dialAndOpen(tc.path)
+		_, _, err := c.ReadMessage()
+		_ = c.Close()
+		if !websocket.IsCloseError(err, tc.wantCode) {
+			t.Fatalf("%s: expected close code %d, got %v", tc.path, tc.wantCode, err)
+		}
+	}
+
+	// 3. Long UTF-8 close reason stays valid UTF-8 <= 123 bytes.
+	if got := truncateWSCloseReason(strings.Repeat("界", 50)); len(got) > 123 || !strings.HasPrefix(got, "界") {
+		t.Fatalf("truncateWSCloseReason produced invalid length=%d", len(got))
+	}
+	cUTF := dialAndOpen("/utf8-long-close")
+	defer cUTF.Close()
+	_, _, utfErr := cUTF.ReadMessage()
+	if !websocket.IsCloseError(utfErr, 4001) {
+		t.Fatalf("expected close code 4001, got %v", utfErr)
+	}
+}

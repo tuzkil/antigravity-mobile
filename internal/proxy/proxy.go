@@ -120,10 +120,10 @@ type Proxy struct {
 	longClient   *http.Client // 60s timeout, for large data transfers
 	streamClient *http.Client // 0 timeout, for long-lived ConnectRPC streaming subscriptions
 
-	mu          sync.RWMutex
-	activeProxy *httputil.ReverseProxy
-	activePort  int
-	activeToken string
+	mu              sync.RWMutex
+	activeProxy     *httputil.ReverseProxy
+	activePort      int
+	activeToken     string
 	notifier        NotificationSink
 	gatewayID       string
 	gatewayName     string
@@ -231,8 +231,8 @@ type Proxy struct {
 	liveTextTranslator   liveTextTranslatorState
 	stepDetailTranslator stepDetailTranslatorState
 	nextPrompt           nextPromptEngine
-	lsModelResponseHook func(ctx context.Context, prompt, modelEnum string) (string, error)
-	titleWriteHook      func(ctx context.Context, cascadeID, title string) error
+	lsModelResponseHook  func(ctx context.Context, prompt, modelEnum string) (string, error)
+	titleWriteHook       func(ctx context.Context, cascadeID, title string) error
 }
 
 const activeUserStatusTTL = 30 * time.Second
@@ -1019,6 +1019,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/gateway/cascade/fork":
 		p.HandleCascadeFork(w, r)
 		return
+	case r.URL.Path == "/gateway/worktree/pr":
+		p.HandleWorktreePR(w, r)
+		return
 	case strings.HasPrefix(r.URL.Path, "/gateway/worktree/"):
 		p.HandleWorktree(w, r)
 		return
@@ -1145,9 +1148,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/gateway/artifacts/snapshots":
 		p.HandleArtifactSnapshots(w, r)
-		return
-	case r.URL.Path == "/gateway/worktree/pr":
-		p.HandleWorktreePR(w, r)
 		return
 	case r.URL.Path == "/gateway/cascade/star":
 		p.HandleStarCascade(w, r)

@@ -2,13 +2,18 @@ package hub
 
 import (
 	"compress/flate"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"antigravity-mobile/internal/proxy"
 
@@ -67,6 +72,10 @@ func buildNodeWSURL(baseURL, reqPath, rawQuery string) (string, error) {
 // bridgeWSToNode upgrades a client WebSocket connection and transparently bridges all frames
 // bidirectionally to the target remote LAN node.
 func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeConfig, overridePath string) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !proxy.IsAllowedOrigin(origin, r.Host) {
+		writeJSONError(w, http.StatusForbidden, "origin not allowed")
+		return
+	}
 	reqPath := r.URL.Path
 	if overridePath != "" {
 		reqPath = overridePath
@@ -78,6 +87,7 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 	}
 
 	dialHeader := make(http.Header)
+	dialHeader.Set("User-Agent", "mgy-hub")
 	dialHeader.Set(HeaderHubForwarded, "1")
 	if node.Token != "" {
 		dialHeader.Set(HeaderHubToken, node.Token)
@@ -91,7 +101,8 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 	}
 
 	dialer := websocket.Dialer{
-		Proxy:             nil, // Direct LAN dial
+		Proxy:             nil,
+		NetDialContext:    h.dialTunnelOrDirect(&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}),
 		HandshakeTimeout:  5 * time.Second,
 		ReadBufferSize:    65536,
 		WriteBufferSize:   65536,
@@ -100,15 +111,38 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 
 	upstreamConn, resp, err := dialer.DialContext(r.Context(), upstreamURL, dialHeader)
 	if err != nil {
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
+		if resp != nil {
+			var respBody []byte
+			if resp.Body != nil {
+				respBody, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+			}
+			if resp.StatusCode != 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+				copyResponseHeaders(w.Header(), resp.Header, true)
+				w.Header().Set("Content-Length", strconv.Itoa(len(respBody)))
+				w.WriteHeader(resp.StatusCode)
+				if len(respBody) > 0 {
+					_, _ = w.Write(respBody)
+				}
+				return
+			}
 		}
 		h.markNodeError(node.ID, err)
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("node %s websocket dial failed: %v", node.Name, err))
 		return
 	}
 
-	clientConn, err := hubWSUpgrader.Upgrade(w, r, nil)
+	var upgradeRespHdr http.Header
+	if resp != nil {
+		if negotiatedProto := strings.TrimSpace(resp.Header.Get("Sec-WebSocket-Protocol")); negotiatedProto != "" {
+			upgradeRespHdr = http.Header{"Sec-WebSocket-Protocol": []string{negotiatedProto}}
+		}
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+	}
+
+	clientConn, err := hubWSUpgrader.Upgrade(w, r, upgradeRespHdr)
 	if err != nil {
 		_ = upstreamConn.Close()
 		slog.Warn("[HubWS] Client upgrade failed", "node", node.ID, "path", reqPath, "err", err)
@@ -172,6 +206,7 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 
 	var wg sync.WaitGroup
 	wg.Add(2)
+	upstreamDone := make(chan struct{})
 
 	// client -> upstream
 	go func() {
@@ -180,6 +215,12 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 		for {
 			mt, msg, err := clientConn.ReadMessage()
 			if err != nil {
+				if forwardWSClose(upstreamConn, err) {
+					select {
+					case <-upstreamDone:
+					case <-time.After(150 * time.Millisecond):
+					}
+				}
 				return
 			}
 			_ = clientConn.SetReadDeadline(time.Now().Add(hubWSReadTimeout))
@@ -195,11 +236,13 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 
 	// upstream -> client
 	go func() {
+		defer close(upstreamDone)
 		defer wg.Done()
 		defer closeBoth()
 		for {
 			mt, msg, err := upstreamConn.ReadMessage()
 			if err != nil {
+				forwardWSClose(clientConn, err)
 				return
 			}
 			_ = upstreamConn.SetReadDeadline(time.Now().Add(hubWSReadTimeout))
@@ -214,4 +257,39 @@ func (h *Hub) bridgeWSToNode(w http.ResponseWriter, r *http.Request, node NodeCo
 	}()
 
 	wg.Wait()
+}
+
+func isForwardableWSCloseCode(code int) bool {
+	return code >= 1000 && code < 5000 &&
+		code != websocket.CloseNoStatusReceived &&
+		code != websocket.CloseAbnormalClosure &&
+		code != websocket.CloseTLSHandshake
+}
+
+func truncateWSCloseReason(reason string) string {
+	if len(reason) <= 123 {
+		return reason
+	}
+	for len(reason) > 123 {
+		_, size := utf8.DecodeLastRuneInString(reason)
+		if size <= 0 {
+			return reason[:123]
+		}
+		reason = reason[:len(reason)-size]
+	}
+	return reason
+}
+
+func forwardWSClose(dst *websocket.Conn, readErr error) bool {
+	var ce *websocket.CloseError
+	if !errors.As(readErr, &ce) || !isForwardableWSCloseCode(ce.Code) {
+		return false
+	}
+	reason := truncateWSCloseReason(ce.Text)
+	_ = dst.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(ce.Code, reason),
+		time.Now().Add(time.Second),
+	)
+	return true
 }

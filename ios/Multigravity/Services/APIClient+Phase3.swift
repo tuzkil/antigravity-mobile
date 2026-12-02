@@ -82,6 +82,41 @@ extension APIClient {
         return try Self.sharedDecoder.decode(Resp.self, from: data)
     }
 
+    private func p3PostEncodable<Req: Encodable, Resp: Decodable>(
+        path: String,
+        body: Req,
+        baseURL: URL,
+        timeout: TimeInterval = 60
+    ) async throws -> Resp {
+        let endpoint = baseURL.appendingPathComponent(path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.sharedEncoder.encode(body)
+        request.timeoutInterval = timeout
+
+        let reqEpoch = GatewayRuntimeState.shared.epoch
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await transport.send(request: request)
+        } catch {
+            throw APIError.networkError(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.networkError("Invalid response type")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            if http.statusCode == 401 {
+                postTokenRevokedIfCurrentEpoch(reqEpoch, url: request.url, data: data)
+            }
+            let msg = (try? Self.sharedDecoder.decode(P3GatewayErrorBody.self, from: data))?.error
+                ?? String(data: data, encoding: .utf8)
+                ?? "HTTP \(http.statusCode)"
+            throw APIError.serverError(statusCode: http.statusCode, message: msg)
+        }
+        return try Self.sharedDecoder.decode(Resp.self, from: data)
+    }
+
     public func authorizedWebSocketRequest(pathAndQuery: String, baseURL: URL) -> URLRequest? {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
         components?.scheme = (baseURL.scheme?.lowercased() == "https") ? "wss" : "ws"
@@ -614,22 +649,53 @@ extension APIClient {
 
     // MARK: - /btw Side Questions
 
+    private struct BtwStartRequest: Encodable {
+        let parentCascadeId: String
+        let question: String
+        let quote: String?
+        let stepIndex: Int?
+        let model: String?
+        let media: [MediaDataPayload]?
+        let attachments: [AttachmentRef]?
+        let slashCommands: [String]?
+        let contextItems: [ContextMentionItem]?
+    }
+
     public func startBtwSideQuestion(
         parentCascadeId: String,
         question: String,
         quote: String? = nil,
         stepIndex: Int? = nil,
         model: String? = nil,
+        images: [Data]? = nil,
+        attachmentIds: [String]? = nil,
+        slashCommands: [String]? = nil,
+        contextItems: [ContextMentionItem]? = nil,
         baseURL: URL
     ) async throws -> BtwStartResponse {
-        var payload: [String: JSONValue] = [
-            "parentCascadeId": .string(parentCascadeId),
-            "question": .string(question)
-        ]
-        if let quote, !quote.isEmpty { payload["quote"] = .string(quote) }
-        if let stepIndex, stepIndex >= 0 { payload["stepIndex"] = .int(stepIndex) }
-        if let model, !model.isEmpty { payload["model"] = .string(model) }
-        return try await p3PostJSON(path: "gateway/btw/start", payload: payload, baseURL: baseURL, timeout: 25)
+        let mediaPayloads = images?.isEmpty == false
+            ? images?.map { MediaDataPayload(inlineData: $0.base64EncodedString(), mimeType: "image/jpeg") }
+            : nil
+        let cleanAttachments = attachmentIds?.isEmpty == false
+            ? attachmentIds?.map { AttachmentRef(id: $0) }
+            : nil
+        let cleanSlashesList = (slashCommands ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.lowercased() != "btw" }
+        let cleanSlashes = cleanSlashesList.isEmpty ? nil : cleanSlashesList
+        let cleanContextItems = contextItems?.isEmpty == false ? contextItems : nil
+        let body = BtwStartRequest(
+            parentCascadeId: parentCascadeId,
+            question: question,
+            quote: (quote?.isEmpty == false) ? quote : nil,
+            stepIndex: (stepIndex ?? -1) >= 0 ? stepIndex : nil,
+            model: (model?.isEmpty == false) ? model : nil,
+            media: mediaPayloads,
+            attachments: cleanAttachments,
+            slashCommands: cleanSlashes,
+            contextItems: cleanContextItems
+        )
+        return try await p3PostEncodable(path: "gateway/btw/start", body: body, baseURL: baseURL, timeout: 60)
     }
 
     public func listBtwSideQuestions(cascadeId: String, baseURL: URL) async throws -> [BtwSideQuestionEntry] {

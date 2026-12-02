@@ -356,12 +356,14 @@ func (n *Notifier) AttachAPNsClient(client *APNsRelayClient, liveActivityEnabled
 	n.apns = client
 	if client != nil {
 		client.SetRedact(n.cfg.PushRedact)
+		client.SetRedactKeepLabel(n.cfg.PushRedactKeepLabel)
 		if n.pushStore == nil && client.Store() != nil {
 			n.pushStore = client.Store()
 		}
 		la := NewLiveActivityDispatcher(client, liveActivityEnabled)
 		la.SetGatewayIdentity(n.gatewayID, n.gatewayName)
 		la.SetRedact(n.cfg.PushRedact)
+		la.SetRedactKeepLabel(n.cfg.PushRedactKeepLabel)
 		n.liveActivity = la
 	} else {
 		n.liveActivity = nil
@@ -470,11 +472,67 @@ func (n *Notifier) EmitLiveEnd(ctx context.Context, cascadeID, title, state stri
 	}
 }
 
+func redactedCopyForCategory(category string) func(lang string) (string, string) {
+	switch strings.TrimSpace(category) {
+	case "antigravity_action_high":
+		return func(lang string) (string, string) {
+			return msgTitleHighRiskApprovalFor(lang), msgRedactedActionBodyFor(lang, "", true)
+		}
+	case "antigravity_action":
+		return func(lang string) (string, string) {
+			return msgTitleApprovalFor(lang), msgRedactedActionBodyFor(lang, "", false)
+		}
+	case "antigravity_proceed":
+		return func(lang string) (string, string) {
+			return msgTitleProceedFor(lang), msgRedactedProceedBodyFor(lang, 0)
+		}
+	case "antigravity_complete":
+		return func(lang string) (string, string) {
+			return msgTitleCompletedFor(lang), msgRedactedCompletedBodyFor(lang, 0)
+		}
+	case "antigravity_error":
+		return func(lang string) (string, string) {
+			return msgTitleFailedFor(lang), msgRedactedFailedBodyFor(lang)
+		}
+	case "cockpit_alert":
+		return func(lang string) (string, string) {
+			return msgTitleCockpitOfflineFor(lang), msgRedactedCockpitBodyFor(lang)
+		}
+	case "quota_alert":
+		return func(lang string) (string, string) {
+			return msgRedactedQuotaCopyFor(lang, "")
+		}
+	case "cache_miss_alert":
+		return func(lang string) (string, string) {
+			return msgTitleCacheMissAlertFor(lang), msgRedactedForwardedBodyFor(lang)
+		}
+	case "task_stall_alert":
+		return func(lang string) (string, string) {
+			return msgTitleStallAlertFor(lang), msgRedactedForwardedBodyFor(lang)
+		}
+	default:
+		return func(lang string) (string, string) {
+			return msgRedactedSessionTitleFor(lang), msgRedactedForwardedBodyFor(lang)
+		}
+	}
+}
+
 // DispatchForwardedPush delivers a push notification relayed from a remote LAN node
 // through this Hub's paired APNs/FCM senders, tagging it with the Hub's gateway identity.
 func (n *Notifier) DispatchForwardedPush(ctx context.Context, payload PushPayload) error {
 	if n == nil || !n.IsEnabled() {
 		return nil
+	}
+	if n.Redacted() {
+		if payload.Silent {
+			payload.Title = ""
+			payload.Body = ""
+			payload.Localize = nil
+		} else {
+			fn := redactedCopyForCategory(payload.Category)
+			payload.Title, payload.Body = fn("")
+			payload.Localize = fn
+		}
 	}
 	// Always attach the Hub's own gateway identity so tapping the push routes via Hub.
 	n.mu.RLock()
@@ -557,6 +615,7 @@ func (n *Notifier) sendToAll(ctx context.Context, payload PushPayload) error {
 	gwID := n.gatewayID
 	gwName := n.gatewayName
 	redacted := n.cfg.PushRedact
+	keepLabel := n.cfg.PushRedactKeepLabel
 	senders := make([]NotificationSender, 0, len(n.senders)+1)
 	if n.cfg.Enabled || (n.pushStore != nil && n.pushStore.HasFCMTargets()) {
 		senders = append(senders, n.senders...)
@@ -572,7 +631,7 @@ func (n *Notifier) sendToAll(ctx context.Context, payload PushPayload) error {
 	if payload.GatewayID == "" {
 		payload.GatewayID = gwID
 	}
-	if redacted {
+	if redacted && !keepLabel {
 		payload.GatewayName = ""
 	} else if payload.GatewayName == "" {
 		payload.GatewayName = gwName

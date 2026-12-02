@@ -62,15 +62,41 @@ func ImplicitTrustRequestOK(r *http.Request) bool {
 	return acceptableHostname(u.Hostname())
 }
 
+func normalizedOriginScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "ws":
+		return "http"
+	case "wss":
+		return "https"
+	default:
+		return strings.ToLower(strings.TrimSpace(scheme))
+	}
+}
+
+func normalizedOriginHostPort(u *url.URL) string {
+	host := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	port := u.Port()
+	scheme := normalizedOriginScheme(u.Scheme)
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
 func isConfiguredAllowedOrigin(origin string) bool {
 	u, err := url.Parse(strings.TrimSpace(origin))
 	if err != nil || u.Hostname() == "" {
 		return false
 	}
+	uScheme := normalizedOriginScheme(u.Scheme)
+	uHostPort := normalizedOriginHostPort(u)
 	for _, env := range []string{"MULTIGRAVITY_ALLOWED_ORIGINS", "ALLOWED_ORIGINS"} {
 		for _, o := range strings.Split(os.Getenv(env), ",") {
 			if au, err := url.Parse(strings.TrimSpace(o)); err == nil && au.Hostname() != "" {
-				if strings.EqualFold(au.Scheme, u.Scheme) && strings.EqualFold(au.Host, u.Host) {
+				if normalizedOriginScheme(au.Scheme) == uScheme && normalizedOriginHostPort(au) == uHostPort {
 					return true
 				}
 			}
@@ -93,13 +119,15 @@ func sameOriginHost(u *url.URL, reqHost string) bool {
 		reqHostname = h
 		reqPort = p
 	}
-	reqHostname = strings.Trim(reqHostname, "[]")
-	if !strings.EqualFold(u.Hostname(), reqHostname) {
+	uHost := strings.TrimSuffix(strings.Trim(u.Hostname(), "[]"), ".")
+	reqHostname = strings.TrimSuffix(strings.Trim(reqHostname, "[]"), ".")
+	if uHost == "" || !strings.EqualFold(uHost, reqHostname) {
 		return false
 	}
+	scheme := normalizedOriginScheme(u.Scheme)
 	uPort := u.Port()
 	if uPort == "" {
-		switch strings.ToLower(u.Scheme) {
+		switch scheme {
 		case "https":
 			uPort = "443"
 		case "http":
@@ -107,7 +135,14 @@ func sameOriginHost(u *url.URL, reqHost string) bool {
 		}
 	}
 	if reqPort == "" {
-		return uPort == "" || uPort == "80" || uPort == "443"
+		switch scheme {
+		case "https":
+			return uPort == "443"
+		case "http":
+			return uPort == "80"
+		default:
+			return uPort == "" || uPort == "80" || uPort == "443"
+		}
 	}
 	return uPort == reqPort
 }
@@ -166,17 +201,17 @@ func CookieWSOriginOK(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
-		if sfs != "same-origin" && sfs != "none" {
-			return false
-		}
-	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" || origin == "null" {
 		return false
 	}
 	if isConfiguredAllowedOrigin(origin) {
 		return true
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			return false
+		}
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" {

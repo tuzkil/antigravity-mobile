@@ -456,7 +456,7 @@ func ClearTrajectoryCache(cascadeID string) {
 	defaultTrajCache.bumpCascadeGenLocked(cascadeID)
 	defaultTrajCache.trajCacheMu.Unlock()
 	// Callers arriving after the invalidation must not join a fetch that may predate it.
-	trajFlights.forget(cascadeID)
+	trajFlights.forgetCascade(cascadeID)
 
 	defaultTrajCache.cascadeTitlesMu.Lock()
 	delete(defaultTrajCache.cascadeTitles, cascadeID)
@@ -812,4 +812,3 @@ func writeAnnotationPermissionPreset(cascadeID, upPreset string) {
 		_ = os.WriteFile(p, []byte(base+" "+entry+"\n"), 0600)
 	}
 }
-

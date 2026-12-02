@@ -68,10 +68,10 @@ type Hub struct {
 	registerRL     *auth.RateLimiter
 
 	indexMu        sync.RWMutex
-	cascadeIndex   map[string]string            // cascadeID -> nodeID ("local" or remote node ID)
-	workspaceIndex map[string]map[string]bool   // normalized workspace path/URI -> set of nodeIDs
-	projectIDIndex map[string]string            // raw projectID -> nodeID
-	taskIndex      map[string]string            // taskID/logURI -> nodeID
+	cascadeIndex   map[string]string          // cascadeID -> nodeID ("local" or remote node ID)
+	workspaceIndex map[string]map[string]bool // normalized workspace path/URI -> set of nodeIDs
+	projectIDIndex map[string]string          // raw projectID -> nodeID
+	taskIndex      map[string]string          // taskID/logURI -> nodeID
 	attachments    map[string]*localAttachmentEntry
 
 	events hubEventsBroadcaster
@@ -81,6 +81,9 @@ type Hub struct {
 
 	wsMu    sync.Mutex
 	wsConns map[*websocket.Conn]struct{}
+
+	tunnels *tunnelRegistry
+	ext     *hubExtensions
 }
 
 // NewHub creates a configured Hub instance. Call Start() to begin discovery, health probing, and event fan-in.
@@ -111,7 +114,6 @@ func NewHub(opts Options) (*Hub, error) {
 		hubName = "Multigravity Hub"
 	}
 
-	tr := newNodeTransport()
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 
 	h := &Hub{
@@ -121,11 +123,6 @@ func NewHub(opts Options) (*Hub, error) {
 		hubName:        hubName,
 		rootCtx:        rootCtx,
 		rootCancel:     rootCancel,
-		transport:      tr,
-		probeClient:    &http.Client{Transport: tr, Timeout: probeTimeout + 200*time.Millisecond},
-		listClient:     &http.Client{Transport: tr, Timeout: listTimeout + 300*time.Millisecond},
-		rpcClient:      &http.Client{Transport: tr, Timeout: 30 * time.Second},
-		streamClient:   &http.Client{Transport: tr, Timeout: 0},
 		probeTimeout:   probeTimeout,
 		listTimeout:    listTimeout,
 		nodeStates:     make(map[string]NodeStatus),
@@ -140,7 +137,15 @@ func NewHub(opts Options) (*Hub, error) {
 		attachments:    make(map[string]*localAttachmentEntry),
 		nodeWatchers:   make(map[string]nodeWatcherEntry),
 		wsConns:        make(map[*websocket.Conn]struct{}),
+		tunnels:        newTunnelRegistry(),
 	}
+	tr := h.newHubTransport()
+	h.transport = tr
+	h.probeClient = &http.Client{Transport: tr, Timeout: probeTimeout + 200*time.Millisecond}
+	h.listClient = &http.Client{Transport: tr, Timeout: listTimeout + 300*time.Millisecond}
+	h.rpcClient = &http.Client{Transport: tr, Timeout: 30 * time.Second}
+	h.streamClient = &http.Client{Transport: tr, Timeout: 0}
+	h.ext = newHubExtensions(h, opts.DataDir)
 
 	// Register CLI-supplied static nodes (idempotent upsert).
 	for _, rawSpec := range opts.StaticNodes {
@@ -248,6 +253,12 @@ func (h *Hub) Stop() {
 		_ = c.Close()
 	}
 
+	if h.tunnels != nil {
+		h.tunnels.CloseAll()
+	}
+	if h.ext != nil {
+		h.ext.flushRoutes()
+	}
 	if h.transport != nil {
 		h.transport.CloseIdleConnections()
 	}
@@ -387,6 +398,9 @@ func (h *Hub) indexCascade(cascadeID, nodeID string) {
 	h.indexMu.Lock()
 	h.cascadeIndex[cid] = nid
 	h.indexMu.Unlock()
+	if h.ext != nil {
+		h.ext.markRoutesDirty()
+	}
 }
 
 func (h *Hub) removeCascade(cascadeID string) {
@@ -397,6 +411,9 @@ func (h *Hub) removeCascade(cascadeID string) {
 	h.indexMu.Lock()
 	delete(h.cascadeIndex, cid)
 	h.indexMu.Unlock()
+	if h.ext != nil {
+		h.ext.markRoutesDirty()
+	}
 }
 
 func (h *Hub) lookupCascadeNode(cascadeID string) (string, bool) {
@@ -609,6 +626,9 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 		case path == "/api/v1/hub/register":
 			h.handleNodeRegister(w, r)
 			return
+		case path == TunnelPath:
+			h.HandleTunnel(w, r)
+			return
 		case path == "/api/v1/hub/internal/event":
 			h.handleInternalNodeEvent(w, r)
 			return
@@ -622,13 +642,13 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			h.handleHubFilter(w, r)
 			return
 		case path == "/gateway/hub/pair/start":
-			h.handleHubPairStart(w, r)
+			h.handleHubPairStartRoute(w, r)
 			return
 		case path == "/gateway/hub/pair/confirm":
-			h.handleHubPairConfirm(w, r)
+			h.handleHubPairConfirmRoute(w, r)
 			return
 		case strings.HasPrefix(path, "/gateway/self/"):
-			local.ServeHTTP(w, r)
+			h.handleHubSelfUpdateRoute(w, r, local)
 			return
 		}
 
@@ -736,7 +756,16 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			path == "/gateway/git/discard" ||
 			path == "/gateway/search/code" ||
 			path == "/gateway/search/files" {
+			if h.ext != nil && (path == "/gateway/cascade/new" || isRPCMethod(path, "StartCascade") || path == "/gateway/worktree/create") {
+				h.wrapCreationFocusTee(w, r, local)
+				return
+			}
 			h.handleWorkspaceOrCreationRoute(w, r, local)
+			return
+		}
+
+		// Pluggable Layer-2 extension routes (terminals, automations, sidecar-ui, clone/create, fs, subagent/stop)
+		if h.handleExtensionRoute(w, r, local) {
 			return
 		}
 
@@ -806,17 +835,23 @@ func (h *Hub) BuildStatusResponse(includeSecrets bool) HubStatusResponse {
 		st, ok := h.nodeStates[n.ID]
 		if !ok {
 			st = NodeStatus{
-				ID:      n.ID,
-				Name:    n.Name,
-				BaseURL: n.BaseURL,
-				OS:      n.OS,
-				Version: n.Version,
-				Static:  n.Static,
-				Enabled: n.Enabled,
+				ID:              n.ID,
+				Name:            n.Name,
+				BaseURL:         n.BaseURL,
+				OS:              n.OS,
+				Version:         n.Version,
+				Transport:       n.Transport,
+				TunnelConnected: h.tunnels.IsConnected(n.ID),
+				ReadOnly:        n.ReadOnly,
+				Static:          n.Static,
+				Enabled:         n.Enabled,
 			}
 		} else {
 			st.Name = n.Name
 			st.BaseURL = n.BaseURL
+			st.Transport = n.Transport
+			st.TunnelConnected = h.tunnels.IsConnected(n.ID)
+			st.ReadOnly = n.ReadOnly
 			st.Static = n.Static
 			st.Enabled = n.Enabled
 		}
@@ -960,6 +995,9 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "node not found")
 			return
 		}
+		if h.ext != nil {
+			h.ext.clearDeviceFocusForNode(id)
+		}
 		h.stopRemoteEventWatcher(id)
 		h.stateMu.Lock()
 		delete(h.nodeStates, id)
@@ -1023,12 +1061,16 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !isDirectLANOrLoopback(r) {
-		writeJSONError(w, http.StatusForbidden, "forbidden: hub node registration is restricted to direct LAN callers")
+	clientIP := auth.ExtractClientIP(r)
+	rateKey := auth.RateLimitKeyIP(clientIP)
+	if h.registerRL != nil && !h.registerRL.Allow("hub_reg:"+rateKey, 20, time.Minute) {
+		w.Header().Set("Retry-After", "60")
+		writeJSONError(w, http.StatusTooManyRequests, "too many registration attempts")
 		return
 	}
-	if h.registerRL != nil && !h.registerRL.Allow("hub_reg:"+auth.ExtractClientIP(r), 20, time.Minute) {
-		writeJSONError(w, http.StatusTooManyRequests, "too many registration attempts")
+	if h.ext != nil && h.ext.isRegAuthThrottled(rateKey) {
+		w.Header().Set("Retry-After", "300")
+		writeJSONError(w, http.StatusTooManyRequests, "too many failed registration attempts")
 		return
 	}
 	var req RegisterNodeRequest
@@ -1036,30 +1078,24 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	transport := strings.TrimSpace(req.Transport)
+	if transport != TransportTunnel && !isDirectLANOrLoopback(r) {
+		writeJSONError(w, http.StatusForbidden, "forbidden: hub node registration is restricted to direct LAN callers")
+		return
+	}
 	if !h.store.AuthorizeJoin(req.Secret, req.JoinCode) {
-		slog.Warn("[Hub] Rejected unauthorized node registration attempt", "remote", r.RemoteAddr, "name", req.Name)
+		throttled := h.ext != nil && h.ext.recordRegAuthFailure(rateKey)
+		slog.Warn("[Hub] Rejected unauthorized node registration attempt", "ip", clientIP, "name", req.Name)
+		if throttled {
+			w.Header().Set("Retry-After", "300")
+			writeJSONError(w, http.StatusTooManyRequests, "too many failed registration attempts")
+			return
+		}
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized: invalid hub secret or join code")
 		return
 	}
-
-	baseURL := NormalizeBaseURL(req.BaseURL)
-	if baseURL == "" {
-		if req.Port <= 0 || req.Port > 65535 {
-			writeJSONError(w, http.StatusBadRequest, "base_url or valid port is required")
-			return
-		}
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil || host == "" {
-			host = r.RemoteAddr
-		}
-		if host == "::1" {
-			host = "127.0.0.1"
-		}
-		baseURL = fmt.Sprintf("http://%s:%d", host, req.Port)
-	}
-	if err := validateLANTargetURL(baseURL); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+	if h.ext != nil {
+		h.ext.clearRegAuthFailure(rateKey)
 	}
 
 	nodeID := SanitizeNodeID(req.NodeID)
@@ -1074,27 +1110,57 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		nodeID = "node-" + randomHex(4)
 	}
 
-	token := strings.TrimSpace(req.NodeToken)
-	if token == "" {
-		token = DeriveNodeToken(h.store.Secret(), nodeID)
+	baseURL := NormalizeBaseURL(req.BaseURL)
+	if transport == TransportTunnel {
+		baseURL = TunnelBaseURL(nodeID)
+	} else {
+		if baseURL == "" {
+			if req.Port <= 0 || req.Port > 65535 {
+				writeJSONError(w, http.StatusBadRequest, "base_url or valid port is required")
+				return
+			}
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil || host == "" {
+				host = r.RemoteAddr
+			}
+			if host == "::1" {
+				host = "127.0.0.1"
+			}
+			baseURL = fmt.Sprintf("http://%s:%d", host, req.Port)
+		}
+		if err := validateLANTargetURL(baseURL); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	canonID, token, credStatus, credErr := h.prepareRegisteredNodeCredentials(nodeID, req.NodeToken, transport)
+	if credErr != nil {
+		writeJSONError(w, credStatus, credErr.Error())
+		return
+	}
+	nodeID = canonID
+	if transport == TransportTunnel {
+		baseURL = TunnelBaseURL(nodeID)
 	}
 
 	cfg, err := h.store.UpsertNode(NodeConfig{
-		ID:      nodeID,
-		Name:    name,
-		BaseURL: baseURL,
-		Token:   token,
-		OS:      strings.TrimSpace(req.OS),
-		Version: strings.TrimSpace(req.Version),
-		Static:  false,
-		Enabled: true,
+		ID:        nodeID,
+		Name:      name,
+		BaseURL:   baseURL,
+		Token:     token,
+		OS:        strings.TrimSpace(req.OS),
+		Version:   strings.TrimSpace(req.Version),
+		Transport: transport,
+		Static:    false,
+		Enabled:   true,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	slog.Info("[Hub] Registered LAN node", "node_id", cfg.ID, "name", cfg.Name, "url", cfg.BaseURL)
+	slog.Info("[Hub] Registered node", "node_id", cfg.ID, "name", cfg.Name, "transport", cfg.Transport, "url", cfg.BaseURL)
 	go h.probeNodeAndRefresh(cfg)
 
 	writeJSON(w, http.StatusOK, RegisterNodeResponse{
@@ -1146,31 +1212,34 @@ func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request) {
 	case "push":
 		h.BumpEvents()
 		if h.opts.Notifier != nil {
-			prefix := "[" + nodeName + "] "
+			redacted := h.opts.Notifier.Redacted()
 			title := ev.Title
 			body := ev.Body
-			if !ev.Silent && nodeName != "" && !strings.HasPrefix(body, prefix) && !strings.HasPrefix(title, prefix) {
-				body = prefix + body
-			}
 			var localizeFn func(lang string) (string, string)
-			if len(ev.Localized) > 0 {
-				locCopy := make(map[string][2]string, len(ev.Localized))
-				for k, v := range ev.Localized {
-					lt, lb := v[0], v[1]
-					if !ev.Silent && nodeName != "" && !strings.HasPrefix(lb, prefix) && !strings.HasPrefix(lt, prefix) {
-						lb = prefix + lb
-					}
-					locCopy[k] = [2]string{lt, lb}
+			if !redacted {
+				prefix := "[" + nodeName + "] "
+				if !ev.Silent && nodeName != "" && !strings.HasPrefix(body, prefix) && !strings.HasPrefix(title, prefix) {
+					body = prefix + body
 				}
-				localizeFn = func(lang string) (string, string) {
-					resolved := i18n.ResolveLang(lang)
-					if pair, ok := locCopy[resolved]; ok {
-						return pair[0], pair[1]
+				if len(ev.Localized) > 0 {
+					locCopy := make(map[string][2]string, len(ev.Localized))
+					for k, v := range ev.Localized {
+						lt, lb := v[0], v[1]
+						if !ev.Silent && nodeName != "" && !strings.HasPrefix(lb, prefix) && !strings.HasPrefix(lt, prefix) {
+							lb = prefix + lb
+						}
+						locCopy[k] = [2]string{lt, lb}
 					}
-					if pair, ok := locCopy[i18n.LangEn]; ok {
-						return pair[0], pair[1]
+					localizeFn = func(lang string) (string, string) {
+						resolved := i18n.ResolveLang(lang)
+						if pair, ok := locCopy[resolved]; ok {
+							return pair[0], pair[1]
+						}
+						if pair, ok := locCopy[i18n.LangEn]; ok {
+							return pair[0], pair[1]
+						}
+						return title, body
 					}
-					return title, body
 				}
 			}
 			payload := notifier.PushPayload{
@@ -1462,6 +1531,8 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 			h.nodeStates[node.ID] = st
 			h.stateMu.Unlock()
 
+			h.ext.recordTrajectories(node.ID, node.Name, env.TrajectorySummaries)
+
 			mu.Lock()
 			results = append(results, trajSourceResult{
 				nodeID:    node.ID,
@@ -1474,6 +1545,37 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 	}
 
 	wg.Wait()
+
+	// Offline snapshot fallback for unreachable remote nodes
+	seenNodes := make(map[string]bool, len(results))
+	for _, res := range results {
+		if res.ok {
+			seenNodes[res.nodeID] = true
+		}
+	}
+	for _, n := range remoteNodes {
+		if seenNodes[n.ID] {
+			continue
+		}
+		if offName, cached, ok := h.ext.offlineTrajectories(n.ID); ok {
+			if offName == "" {
+				offName = n.Name
+			}
+			for _, sum := range cached {
+				if sum != nil {
+					curWS, _ := sum["workspaceName"].(string)
+					sum["workspaceName"] = prefixOfflineNode(offName, curWS)
+					sum["hubOffline"] = true
+				}
+			}
+			results = append(results, trajSourceResult{
+				nodeID:    n.ID,
+				nodeName:  offName,
+				summaries: cached,
+				ok:        true,
+			})
+		}
+	}
 
 	merged := make(map[string]map[string]any)
 	for _, res := range results {
@@ -1512,6 +1614,9 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 						}
 					}
 				}
+			}
+			if h.ext != nil {
+				h.ext.indexCascadeWorkspaces(cid, extractWorkspacesFromSummaryMap(summary)...)
 			}
 
 			if multiNode {
@@ -1557,21 +1662,9 @@ func prefixWorkspaceWithNode(nodeName, wsName string) string {
 // =========================================================================
 
 func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request, local http.Handler) {
-	// 1. Check explicit node override (?node= or ?mgy_node=)
-	if explicit := firstNonEmpty(r.URL.Query().Get("node"), r.URL.Query().Get("mgy_node")); explicit != "" {
-		if strings.EqualFold(explicit, LocalNodeID) && !h.opts.Headless {
-			local.ServeHTTP(w, r)
-			return
-		}
-		if node, ok := h.store.GetNode(explicit); ok && node.Enabled {
-			if isWebSocketUpgrade(r) {
-				h.bridgeWSToNode(w, r, node, "")
-			} else {
-				h.forwardHTTPToNode(w, r, node, "", nil, nil, nil)
-			}
-			return
-		}
-	}
+	// 1. Check explicit node override (?node= or ?mgy_node=) without bypassing policy/replication/inspect.
+	explicit := firstNonEmpty(r.URL.Query().Get("node"), r.URL.Query().Get("mgy_node"))
+	overrideQuery := stripNodeQueryParams(r)
 
 	// 2. Extract cascadeId from query parameters first (works for GET + WebSocket upgrades without touching body)
 	cascadeID := extractCascadeIDFromQuery(r.URL.Query())
@@ -1590,58 +1683,170 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 		r.ContentLength = int64(len(bodyBytes))
 		if len(bodyBytes) > 0 && json.Unmarshal(bodyBytes, &rawMap) == nil && rawMap != nil {
 			if cascadeID == "" {
-				cascadeID = extractCascadeIDFromMap(rawMap)
+				cascadeID = extractCascadeIDForRequest(r.URL.Path, rawMap)
 			}
 		}
 	}
-
-	// 4. Resolve target node from cascadeIndex (or taskIndex for task stop)
-	var targetNodeID string
-	var found bool
-	if cascadeID != "" {
-		targetNodeID, found = h.lookupCascadeNode(cascadeID)
-	}
-	if !found && rawMap != nil {
-		if tid, _ := rawMap["taskId"].(string); tid != "" {
-			targetNodeID, found = h.lookupTaskNode(tid)
+	taskID := ""
+	if rawMap != nil {
+		if tid, _ := rawMap["taskId"].(string); strings.TrimSpace(tid) != "" {
+			taskID = strings.TrimSpace(tid)
 		}
 	}
 
-	// If cascadeId is still unknown and we have remote nodes, do a single quick trajectory index refresh
-	if !found && cascadeID != "" && len(h.filteredRemoteNodes()) > 0 {
-		h.refreshCascadeIndexQuick(r.Context())
-		targetNodeID, found = h.lookupCascadeNode(cascadeID)
-	}
-
+	// 4. Resolve target node: explicit node override (fail-closed) or cascadeIndex/taskIndex (fail-closed) or policy default.
 	var remoteNode NodeConfig
 	useRemote := false
-	if found {
-		if targetNodeID != LocalNodeID {
-			if n, ok := h.store.GetNode(targetNodeID); ok && n.Enabled {
-				remoteNode = n
-				useRemote = true
+	resolvedNodeID := ""
+	if explicit != "" {
+		if strings.EqualFold(explicit, LocalNodeID) {
+			if h.opts.Headless {
+				writeJSONError(w, http.StatusNotFound, "local node unavailable in headless hub mode")
+				return
+			}
+			resolvedNodeID = LocalNodeID
+		} else {
+			n, ok := h.store.GetNode(explicit)
+			if !ok {
+				writeJSONError(w, http.StatusNotFound, fmt.Sprintf("unknown node: %s", explicit))
+				return
+			}
+			if !n.Enabled {
+				writeJSONError(w, http.StatusForbidden, fmt.Sprintf("node %s is disabled", n.Name))
+				return
+			}
+			if h.isTunnelNode(n) && (h.tunnels == nil || !h.tunnels.IsConnected(n.ID)) {
+				writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("node %s reverse tunnel disconnected", n.Name))
+				return
+			}
+			remoteNode = n
+			useRemote = true
+			resolvedNodeID = n.ID
+		}
+	} else if cascadeID != "" || taskID != "" {
+		var targetNodeID string
+		var found bool
+		if cascadeID != "" {
+			targetNodeID, found = h.lookupCascadeNode(cascadeID)
+		}
+		if !found && taskID != "" {
+			targetNodeID, found = h.lookupTaskNode(taskID)
+		}
+
+		// If cascadeId is still unknown, refresh remote list index, probe hidden subagents, then probe local if non-headless.
+		if !found && cascadeID != "" {
+			if len(h.filteredRemoteNodes()) > 0 {
+				h.refreshCascadeIndexQuick(r.Context())
+				targetNodeID, found = h.lookupCascadeNode(cascadeID)
+				if !found {
+					targetNodeID, found = h.probeHiddenCascadeNode(r.Context(), cascadeID)
+				}
+			}
+			if !found && !h.opts.Headless && local != nil {
+				if h.probeLocalCascade(r.Context(), local, cascadeID) {
+					targetNodeID = LocalNodeID
+					found = true
+					h.indexCascade(cascadeID, LocalNodeID)
+				}
 			}
 		}
+
+		if !found {
+			if cascadeID != "" {
+				writeJSONError(w, http.StatusNotFound, fmt.Sprintf("cascade not found: %s", cascadeID))
+				return
+			}
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("task not found: %s", taskID))
+			return
+		}
+		if targetNodeID == LocalNodeID {
+			if h.opts.Headless {
+				writeJSONError(w, http.StatusNotFound, "local node unavailable in headless hub mode")
+				return
+			}
+			resolvedNodeID = LocalNodeID
+		} else {
+			n, ok := h.store.GetNode(targetNodeID)
+			if !ok {
+				writeJSONError(w, http.StatusNotFound, fmt.Sprintf("node %s for cascade %s not found", targetNodeID, cascadeID))
+				return
+			}
+			if !n.Enabled {
+				writeJSONError(w, http.StatusForbidden, fmt.Sprintf("node %s is disabled", n.Name))
+				return
+			}
+			if h.isTunnelNode(n) && (h.tunnels == nil || !h.tunnels.IsConnected(n.ID)) {
+				writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("node %s reverse tunnel disconnected", n.Name))
+				return
+			}
+			remoteNode = n
+			useRemote = true
+			resolvedNodeID = n.ID
+		}
 	} else {
-		// Unscoped gateway endpoint (e.g. /gateway/models, /gateway/slash-commands, /connect-websocket without cascadeId):
-		// route locally when local LS is healthy, else fall back to default remote node (critical for headless Hub!).
-		remoteNode, useRemote = h.pickDefaultTarget()
+		// Unscoped gateway endpoint (e.g. /gateway/models, /connect-websocket without cascadeId):
+		// route locally when local LS is healthy, else fall back to default remote/policy node (critical for headless Hub!).
+		remoteNode, useRemote = h.pickTargetForAction(!isReadOnlyHubRPC(r.URL.Path))
+		if useRemote {
+			resolvedNodeID = remoteNode.ID
+		} else {
+			resolvedNodeID = LocalNodeID
+		}
+	}
+
+	if useRemote {
+		isWrite := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !isReadOnlyHubRPC(r.URL.Path)
+		candidatePaths := extractCascadeCandidatePaths(r.URL.Query(), rawMap)
+		if err := h.checkNodePolicy(remoteNode, isWrite, candidatePaths...); err != nil {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if h.ext != nil {
+			if err := h.ext.checkWorktreePRRemotePolicy(r.Context(), remoteNode, isWrite, r.URL.Query(), rawMap, candidatePaths); err != nil {
+				writeJSONError(w, http.StatusForbidden, err.Error())
+				return
+			}
+		}
+	}
+
+	if h.ext != nil && resolvedNodeID != "" && cascadeID != "" &&
+		!isRPCMethod(r.URL.Path, "DeleteCascadeTrajectory") &&
+		r.URL.Path != "/gateway/cascade/archive" &&
+		r.URL.Path != "/gateway/cascade/proceed/dismiss" &&
+		r.URL.Path != "/gateway/slash-commands" {
+		h.ext.recordDeviceFocus(r, resolvedNodeID, cascadeID)
 	}
 
 	if !useRemote {
+		if !isWebSocketUpgrade(r) {
+			if localInspect := h.buildCascadeResponseInspector(r, LocalNodeID, r.URL.Path, cascadeID, false); localInspect != nil {
+				rec := httptest.NewRecorder()
+				local.ServeHTTP(rec, cloneLocalRequest(r, bodyBytes))
+				localInspect(rec.Code, rec.Body.Bytes())
+				copyResponseHeaders(w.Header(), rec.Header(), true)
+				w.Header().Set("Content-Length", strconv.Itoa(rec.Body.Len()))
+				w.WriteHeader(rec.Code)
+				_, _ = w.Write(rec.Body.Bytes())
+				return
+			}
+		}
 		local.ServeHTTP(w, r)
 		return
 	}
 
 	// WebSocket bridge
 	if isWebSocketUpgrade(r) {
+		if r.URL.Path == "/gateway/rpc-mux" {
+			h.handleRPCMuxBridge(w, r, remoteNode)
+			return
+		}
 		h.bridgeWSToNode(w, r, remoteNode, "")
 		return
 	}
 
-	// Phase 2: Before forwarding SendUserCascadeMessage or /gateway/btw/start to a remote node,
+	// Phase 2: Before forwarding SendUserCascadeMessage, /gateway/btw/start, or /gateway/btw/reply to a remote node,
 	// lazily replicate any Hub-staged file attachments onto that remote node!
-	if rawMap != nil && (isRPCMethod(r.URL.Path, "SendUserCascadeMessage") || r.URL.Path == "/gateway/btw/start") {
+	if rawMap != nil && (isRPCMethod(r.URL.Path, "SendUserCascadeMessage") || r.URL.Path == "/gateway/btw/start" || r.URL.Path == "/gateway/btw/reply") {
 		if rewritten, changed, repErr := h.replicateAttachmentsForRemoteNode(r.Context(), remoteNode, rawMap); repErr != nil {
 			slog.Warn("[Hub] Failed to replicate attachments to remote node", "node", remoteNode.ID, "err", repErr)
 			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("failed to transfer attachment to node %s: %v", remoteNode.Name, repErr))
@@ -1651,50 +1856,29 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// Inspect responses for creation/fork/btw/delete so cascadeIndex & events stay immediately up to date.
-	var inspect func(statusCode int, respBody []byte)
-	switch {
-	case isRPCMethod(r.URL.Path, "DeleteCascadeTrajectory"):
-		inspect = func(statusCode int, _ []byte) {
-			if statusCode >= 200 && statusCode < 300 && cascadeID != "" {
-				h.removeCascade(cascadeID)
-				h.BumpEvents()
-			}
-		}
-	case r.URL.Path == "/gateway/cascade/fork" || r.URL.Path == "/gateway/btw/start":
-		inspect = func(statusCode int, respBody []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				if newCID := extractNewCascadeIDFromResponse(respBody); newCID != "" {
-					h.indexCascade(newCID, remoteNode.ID)
-				}
-				h.BumpEvents()
-			}
-		}
-	case r.Method == http.MethodPost && !isReadOnlyHubRPC(r.URL.Path):
-		inspect = func(statusCode int, _ []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				h.BumpEvents()
-			}
-		}
-	}
-
-	h.forwardHTTPToNode(w, r, remoteNode, "", nil, bodyBytes, inspect)
+	// Inspect responses for creation/fork/btw/delete/dismiss so cascadeIndex, alerts & events stay up to date.
+	inspect := h.buildCascadeResponseInspector(r, remoteNode.ID, r.URL.Path, cascadeID, true)
+	h.forwardHTTPToNode(w, r, remoteNode, "", overrideQuery, bodyBytes, inspect)
 }
 
 func (h *Hub) refreshCascadeIndexQuick(ctx context.Context) {
-	nodes := h.store.ListNodes()
+	nodes := h.filteredRemoteNodes()
 	var wg sync.WaitGroup
 	for _, n := range nodes {
 		if !n.Enabled {
 			continue
 		}
+		client, timeout, ok := h.cascadeProbeClientAndTimeout(n, h.probeTimeout)
+		if !ok || client == nil {
+			continue
+		}
 		wg.Add(1)
-		go func(node NodeConfig) {
+		go func(node NodeConfig, cli *http.Client, to time.Duration) {
 			defer wg.Done()
-			pctx, cancel := context.WithTimeout(ctx, h.probeTimeout)
+			pctx, cancel := context.WithTimeout(ctx, to)
 			defer cancel()
 			code, _, body, err := h.doNodeRequest(
-				pctx, h.probeClient, node, http.MethodPost,
+				pctx, cli, node, http.MethodPost,
 				"/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories",
 				"", []byte("{}"), "application/json",
 			)
@@ -1702,19 +1886,25 @@ func (h *Hub) refreshCascadeIndexQuick(ctx context.Context) {
 				return
 			}
 			var env struct {
-				TrajectorySummaries map[string]json.RawMessage `json:"trajectorySummaries"`
+				TrajectorySummaries map[string]map[string]any `json:"trajectorySummaries"`
 			}
 			if json.Unmarshal(body, &env) == nil {
-				for cid := range env.TrajectorySummaries {
+				for cid, sum := range env.TrajectorySummaries {
 					h.indexCascade(cid, node.ID)
+					if h.ext != nil {
+						h.ext.indexCascadeWorkspaces(cid, extractWorkspacesFromSummaryMap(sum)...)
+					}
 				}
 			}
-		}(n)
+		}(n, client, timeout)
 	}
 	wg.Wait()
 }
 
 func isReadOnlyHubRPC(path string) bool {
+	if isExtensionReadOnlyRPC(path) {
+		return true
+	}
 	for _, suffix := range []string{
 		"/GetAllCascadeTrajectories", "/GetCascadeTrajectory", "/GetCascadeTrajectorySteps", "/GetCascadeNuxes",
 		"/GetAuthStatus", "/ReadProjects", "/SearchConversations",
@@ -1743,7 +1933,7 @@ func extractCascadeIDFromMap(m map[string]any) string {
 	for _, key := range []string{
 		"cascadeId", "cascade_id", "conversationId", "conversation_id",
 		"parentCascadeId", "parentConversationId", "rootCascadeId", "rootConversationId",
-		"sideQuestionId", "sourceCascadeId",
+		"sideQuestionId", "sourceCascadeId", "recipient",
 	} {
 		if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)

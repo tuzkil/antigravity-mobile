@@ -345,27 +345,18 @@ extension ChatViewModel {
         pendingSelectFirstPlaceholder = true
     }
 
-    /// 选中/反选命令：精准剥离光标处触发菜单的 "/xx"，保留前后已输入的正文；支持叠加多个有序命令。
-    /// `/btw` 与主会话命令互斥，选中时独立占位，选中其他命令时自动清掉 `/btw`。
+    /// 选中/反选命令：精准剥离光标处触发菜单的 "/xx"，保留前后已输入的正文；支持叠加多个有序命令（含 `/btw`）。
     public func selectSlashCommand(_ command: SlashCommandOption, cursorUTF16Offset: Int? = nil) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let stripped = SlashCommandFilter.stripQuery(from: inputText, cursorUTF16Offset: cursorUTF16Offset)
         inputText = stripped.text
         pendingCursorUTF16Offset = stripped.newCursorUTF16Offset
         inputSelectionUTF16 = NSRange(location: stripped.newCursorUTF16Offset, length: 0)
-        let isBtw = command.name.lowercased() == "btw"
-        if isBtw {
-            if selectedSlashCommands.count == 1 && selectedSlashCommands[0].name.lowercased() == "btw" {
-                selectedSlashCommands = []
-            } else {
-                selectedSlashCommands = [command]
-            }
+        if let existingIdx = selectedSlashCommands.firstIndex(where: { $0.name.lowercased() == command.name.lowercased() }) {
+            selectedSlashCommands.remove(at: existingIdx)
         } else {
-            selectedSlashCommands.removeAll { $0.name.lowercased() == "btw" }
-            if let existingIdx = selectedSlashCommands.firstIndex(where: { $0.name == command.name }) {
-                selectedSlashCommands.remove(at: existingIdx)
-            } else {
-                selectedSlashCommands.append(command)
+            selectedSlashCommands.append(command)
+            if command.name.lowercased() != "btw" {
                 SlashUsageLocalStore.record(command.name)
             }
         }

@@ -35,28 +35,59 @@ extension ChatView {
         let files = viewModel.selectedFiles
         let slashes = viewModel.selectedSlashCommands
         let contextItems = viewModel.selectedContextItems
-        let isSlashBtw = slashes.count == 1 && slashes[0].name.lowercased() == "btw"
-        let isTypedBtw = slashes.isEmpty && (text == "/btw" || text.hasPrefix("/btw "))
-        if images.isEmpty && files.isEmpty && contextItems.isEmpty && (isSlashBtw || isTypedBtw) {
-            let question = isSlashBtw ? text : String(text.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
-            viewModel.inputText = ""
-            viewModel.selectedSlashCommands = []
+        let btwSubmission = SlashCommandFilter.extractBtwSubmission(
+            text: text,
+            selectedCommands: slashes,
+            availableCommands: viewModel.slashCommands
+        )
+        if btwSubmission == nil {
+            guard !text.isEmpty || !images.isEmpty || !files.isEmpty || !slashes.isEmpty || !contextItems.isEmpty else { return }
+        }
+        // Files are uploaded in the background; wait until they have all reached the gateway.
+        guard files.allSatisfy({ $0.isUploaded }) else { return }
+        if let btw = btwSubmission {
+            let hasExtraPayload = !btw.question.isEmpty
+                || !images.isEmpty
+                || !files.isEmpty
+                || !contextItems.isEmpty
+                || !btw.remainingSlashCommands.isEmpty
+            if !hasExtraPayload {
+                viewModel.inputText = ""
+                viewModel.selectedSlashCommands = []
+                isInputFocused = false
+                if isInputExpanded {
+                    isInputExpanded = false
+                }
+                btwSheetPresentation = BtwSheetPresentation()
+                return
+            }
+            guard viewModel.settings.serverURL != nil else { return }
+            if viewModel.isDraftConversation || viewModel.cascadeId.isEmpty {
+                viewModel.errorMessage = String(localized: "请先在主会话发送至少一条消息后再发起旁路快问")
+                return
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             isInputFocused = false
             if isInputExpanded {
-                isInputExpanded = false
-            }
-            if question.isEmpty || viewModel.isDraftConversation || viewModel.cascadeId.isEmpty {
-                btwSheetPresentation = BtwSheetPresentation()
-            } else {
-                Task {
-                    _ = await viewModel.startBtwAndOpen(question: question)
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    isInputExpanded = false
                 }
+            }
+            let remainingNames = btw.remainingSlashCommands.map(\.name)
+            Task {
+                _ = await viewModel.startBtwAndOpen(
+                    question: btw.question,
+                    images: images,
+                    files: files,
+                    slashCommands: remainingNames,
+                    slashOptions: slashes,
+                    contextItems: contextItems,
+                    restoreInputText: text,
+                    clearsDraft: true
+                )
             }
             return
         }
-        guard !text.isEmpty || !images.isEmpty || !files.isEmpty || !slashes.isEmpty || !contextItems.isEmpty else { return }
-        // Files are uploaded in the background; wait until they have all reached the gateway.
-        guard files.allSatisfy({ $0.isUploaded }) else { return }
         guard viewModel.settings.serverURL != nil else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if isInputExpanded {
