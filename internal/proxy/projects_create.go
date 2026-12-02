@@ -288,6 +288,9 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 	if _, isOrchSpec := resolveOrchestratorSpec(req.Model); isOrchSpec || isBareOrchestratorAnchor(req.Model) {
 		annotations["planExecute"] = true
 		SetCascadePlanExecute(cascadeID, true)
+	} else {
+		annotations["planExecute"] = false
+		MarkCascadePlanExecuteCleared(cascadeID)
 	}
 	annPayload := map[string]interface{}{
 		"cascadeId":   cascadeID,
@@ -788,13 +791,7 @@ func applyOrchestratorAgentSpec(msgPayload map[string]interface{}, cfgObj interf
 		return
 	}
 	if !cascadeConfigHasPlanExecute(cfgObj) {
-		if specMap, ok := msgPayload["customAgentSpec"].(map[string]interface{}); ok && specMap != nil {
-			if builtin, ok := specMap["builtinAgent"].(map[string]interface{}); ok && builtin != nil {
-				if defaultAgent, ok := builtin["defaultAgent"].(map[string]interface{}); ok && defaultAgent != nil {
-					defaultAgent["planExecute"] = false
-				}
-			}
-		}
+		clearOrchestratorAgentSpec(msgPayload)
 		return
 	}
 	specMap, ok := msgPayload["customAgentSpec"].(map[string]interface{})

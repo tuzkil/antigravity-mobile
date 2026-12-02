@@ -706,13 +706,16 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 				if !wasPlanExecute && cascadeID != "" && port > 0 {
 					p.setCascadePlanExecuteAnnotation(cascadeID, port, token, true)
 				}
-			} else if wasPlanExecute {
-				// Explicitly disable Plan & Execute when transitioning a Plan & Execute cascade
-				// back to a non-Orchestrator model so upstream stops constructing plan_mode_* tools/hooks.
+			} else {
+				// Always explicitly disable Plan & Execute on non-Orchestrator turns so upstream never
+				// attempts to construct plan_mode_* tools/hooks without planExecuteConfig.executionModel
+				// (even across gateway restarts, Desktop-originated cascades, or JetboxWriteState switches).
 				clearOrchestratorAgentSpec(rawMap)
-				SetCascadePlanExecute(cascadeID, false)
-				if cascadeID != "" && port > 0 {
-					p.setCascadePlanExecuteAnnotation(cascadeID, port, token, false)
+				if wasPlanExecute || NeedsPlanExecuteAnnotationClear(cascadeID) {
+					if cascadeID != "" && port > 0 {
+						p.setCascadePlanExecuteAnnotation(cascadeID, port, token, false)
+					}
+					MarkCascadePlanExecuteCleared(cascadeID)
 				}
 			}
 
@@ -863,16 +866,25 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 				if canonicalName == "" {
 					canonicalName = model
 				}
+				var existingModel string
+				if cascadeID != "" {
+					existingModel, _ = GetCascadeModel(cascadeID)
+				}
 				var lastCfgObj interface{}
 				if lastCfg := p.GetCascadeConfig(cascadeID, 0, ""); len(lastCfg) > 0 {
 					_ = json.Unmarshal(lastCfg, &lastCfgObj)
 				}
+				wasOrch := isSyntheticOrchestratorID(existingModel) || isBareOrchestratorAnchor(existingModel) || cascadeConfigHasPlanExecute(lastCfgObj)
 				patched := applyModelToCascadeConfig(lastCfgObj, resolvedEnum, canonicalName)
 				recordedName := effectiveCascadeModelName(patched, canonicalName)
 				if patchedBytes, err := json.Marshal(patched); err == nil {
 					SetLastKnownCascadeConfig(patchedBytes)
 					if cascadeID != "" {
 						SetCascadeModel(cascadeID, recordedName, patchedBytes)
+						if wasOrch && !cascadeConfigHasPlanExecute(patched) {
+							// Preserve transition state so the upcoming SendUserCascadeMessage clears annotations.planExecute=false.
+							SetCascadePlanExecute(cascadeID, true)
+						}
 						ClearTrajectoryCache(cascadeID)
 					}
 				}

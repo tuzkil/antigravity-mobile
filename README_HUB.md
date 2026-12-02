@@ -52,12 +52,12 @@
 
 ```bash
 # macOS / Linux / Git Bash（GitHub 官方固定版本标签，内部自动验证 SHA-256）
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.sh | bash
 ```
 
 ```powershell
 # Windows PowerShell（GitHub 官方固定版本标签）
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.2/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.3/scripts/install.ps1 | iex
 ```
 
 如需自行源码编译（需 Go 1.26+）：

@@ -1462,3 +1462,147 @@ func TestHandleJetboxWriteState_SyntheticIDAndColdStartAnchor(t *testing.T) {
 		t.Fatalf("cold-start anchor cached config missing planExecuteConfig: %s", string(gotCfg2))
 	}
 }
+
+func TestHandleSendUserCascadeMessage_ColdStartAndJetboxWriteClearPlanExecute(t *testing.T) {
+	resetLiveModels(t)
+	cidCold := "test-cold-start-clear-pe"
+	cidSwitch := "test-jetbox-switch-clear-pe"
+	t.Cleanup(func() {
+		defaultTrajCache.cascadeModelsMu.Lock()
+		delete(defaultTrajCache.cascadeModels, cidCold)
+		delete(defaultTrajCache.cascadePlanExecute, cidCold)
+		delete(defaultTrajCache.cascadePlanExecCleared, cidCold)
+		delete(defaultTrajCache.cascadeModels, cidSwitch)
+		delete(defaultTrajCache.cascadePlanExecute, cidSwitch)
+		delete(defaultTrajCache.cascadePlanExecCleared, cidSwitch)
+		defaultTrajCache.cascadeModelsMu.Unlock()
+		defaultTrajCache.cascadeConfigsMu.Lock()
+		delete(defaultTrajCache.cascadeConfigs, cidCold)
+		delete(defaultTrajCache.cascadeConfigs, cidSwitch)
+		defaultTrajCache.cascadeConfigsMu.Unlock()
+	})
+
+	var annMu sync.Mutex
+	var annCalls []map[string]interface{}
+	var createCalls []string
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"cascadeId":"created-regular-neon"}`))
+		case strings.HasSuffix(r.URL.Path, "/UpdateConversationAnnotations"):
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			annMu.Lock()
+			annCalls = append(annCalls, body)
+			annMu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := json.Marshal(body)
+			annMu.Lock()
+			createCalls = append(createCalls, string(raw))
+			annMu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+	port, token := p.ActiveUpstream()
+
+	var forwarded map[string]interface{}
+	captureRP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded = nil
+		_ = json.NewDecoder(r.Body).Decode(&forwarded)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	// 1. Cold-start gateway (no cached wasPlanExecute) sending gemini-4-neon-high MUST inject
+	//    customAgentSpec...planExecute=false AND sync annotations.planExecute=false once.
+	reqCold1 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cidCold+`","text":"Continue"}`))
+	reqCold1.Header.Set("X-Antigravity-Model", "gemini-4-neon-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), reqCold1, captureRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+
+	defCold := forwarded["customAgentSpec"].(map[string]interface{})["builtinAgent"].(map[string]interface{})["defaultAgent"].(map[string]interface{})
+	if defCold["planExecute"] != false {
+		t.Fatalf("cold-start non-orchestrator turn missing planExecute=false: %+v", defCold)
+	}
+	annMu.Lock()
+	coldAnnCount := len(annCalls)
+	annMu.Unlock()
+	if coldAnnCount != 1 {
+		t.Fatalf("expected 1 UpdateConversationAnnotations clear call on first cold-start non-orch turn, got %d", coldAnnCount)
+	}
+
+	// Second turn on the same cleared cascade still injects customAgentSpec...planExecute=false
+	// without repeating redundant UpdateConversationAnnotations RPCs.
+	reqCold2 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cidCold+`","text":"Continue again"}`))
+	reqCold2.Header.Set("X-Antigravity-Model", "gemini-4-neon-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), reqCold2, captureRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+	annMu.Lock()
+	coldAnnCountAfter := len(annCalls)
+	annMu.Unlock()
+	if coldAnnCountAfter != 1 {
+		t.Fatalf("expected no extra UpdateConversationAnnotations RPC on repeat turn, got %d", coldAnnCountAfter)
+	}
+
+	// 2. JetboxWriteState switching an Orchestrator cascade -> gemini-4-neon-high before SendUserCascadeMessage
+	//    must preserve IsCascadePlanExecute so the next SendUserCascadeMessage clears annotations.planExecute=false.
+	SetCascadeModel(cidSwitch, "gemini-pro-orchestrator-neon-high", []byte(`{"plannerConfig":{"planModel":"MODEL_PLACEHOLDER_M535","modelName":"gemini-pro-orchestrator-neon-high","planExecuteConfig":{"executionModel":"MODEL_PLACEHOLDER_M525"}}}`))
+	SetCascadePlanExecute(cidSwitch, true)
+	reqJW := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/JetboxWriteState",
+		strings.NewReader(`{"appState":{"lastSelectedAgentModel":"gemini-4-neon-high"}}`))
+	reqJW.Header.Set("X-Cascade-Id", cidSwitch)
+	p.handleJetboxWriteState(httptest.NewRecorder(), reqJW, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}), "/exa.language_server_pb.LanguageServerService/JetboxWriteState")
+	if !IsCascadePlanExecute(cidSwitch) {
+		t.Fatalf("expected IsCascadePlanExecute to stay true across JetboxWriteState switch until SendUserCascadeMessage clears it")
+	}
+
+	annMu.Lock()
+	annCalls = nil
+	annMu.Unlock()
+	reqSw := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cidSwitch+`","text":"Continue with Neon"}`))
+	reqSw.Header.Set("X-Antigravity-Model", "gemini-4-neon-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), reqSw, captureRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+	if IsCascadePlanExecute(cidSwitch) {
+		t.Fatalf("expected IsCascadePlanExecute to be cleared after SendUserCascadeMessage")
+	}
+	annMu.Lock()
+	swAnnCount := len(annCalls)
+	annMu.Unlock()
+	if swAnnCount == 0 {
+		t.Fatalf("expected UpdateConversationAnnotations clear call after JetboxWriteState switch")
+	}
+
+	// 3. HandleCreateCascade with regular model gemini-4-neon-high must set annotations.planExecute=false
+	//    and customAgentSpec...planExecute=false on initial prompt.
+	annMu.Lock()
+	annCalls = nil
+	createCalls = nil
+	annMu.Unlock()
+	reqNew := httptest.NewRequest(http.MethodPost, "/gateway/cascade/new",
+		strings.NewReader(`{"model":"gemini-4-neon-high","prompt":"hello"}`))
+	recNew := httptest.NewRecorder()
+	p.HandleCreateCascade(recNew, reqNew)
+	if recNew.Code != http.StatusOK {
+		t.Fatalf("HandleCreateCascade expected 200, got %d (%s)", recNew.Code, recNew.Body.String())
+	}
+	annMu.Lock()
+	defer annMu.Unlock()
+	if len(annCalls) == 0 || annCalls[0]["annotations"].(map[string]interface{})["planExecute"] != false {
+		t.Fatalf("HandleCreateCascade expected annotations.planExecute=false, got %+v", annCalls)
+	}
+	if len(createCalls) == 0 || !strings.Contains(createCalls[0], `"planExecute":false`) {
+		t.Fatalf("HandleCreateCascade initial prompt missing customAgentSpec planExecute=false: %+v", createCalls)
+	}
+}
