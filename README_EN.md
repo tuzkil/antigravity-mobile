@@ -27,6 +27,44 @@
 
 ---
 
+## 💡 Why Build This Enhanced Fork? (Real-World Setup & Network Architecture)
+
+Upstream **Multigravity (`mgy`)** is already a fantastic single-host and same-LAN companion. In everyday multi-machine workflows, however, development hosts rarely sit inside a single LAN — which is why this enhanced fork exists:
+
+### Real-World Pain Points
+- **An always-on home soft router / homelab, with dev machines spread across networks**: You run a 24/7 home soft router (with DDNS / public entry + HTTPS reverse proxy) alongside a home desktop/server, while also coding on an office workstation behind a corporate firewall/NAT and a roaming laptop switching between Wi-Fi and 5G hotspots.
+- **One single self-hosted Hub entry for the official mobile app**: Pair the unmodified official iOS App Store / Android app **once** with your home soft router (or NAS / VPS) Hub to manage both **same-LAN home machines** and **remote office/roaming machines** in one place — no host-switching hassle, no inbound firewall ports on work machines, and no per-device VPN mesh to maintain.
+- **Stay connected even when machines sleep, with full data ownership**: Because the Hub runs 24/7 on your own soft router (or NAS / VPS) behind your own domain, sleeping/offline hosts remain browsable via **`[Node·Offline]` snapshots** instead of vanishing from your phone.
+- **Safe and seamless multi-node workflows**: Lock down sensitive hosts with `read_only` or `deny_paths`, and send `/btw` or custom Slash Commands across different machines cleanly without rebuilding the mobile app.
+
+### Typical Network Architecture (Home Soft Router / NAS / VPS)
+
+```text
+                   📱 Phone / iPad / Browser
+     (Unmodified Official App Store / Android App / PWA)
+                              │
+           HTTPS / WSS (Own Domain + DDNS/Proxy, optional E2EE)
+                              ▼
+    🏠 Home Soft Router (or NAS / Lightweight VPS · 24/7 Hub)
+        Nginx / Caddy HTTPS Proxy ──► mgy hub -headless
+     · Single Auth Entry · LAN + WAN Hybrid · Snapshots · Push
+          │                       │                       │
+     Direct LAN             Outbound WSS/yamux      Outbound WSS/yamux
+  (0-hop / 6-char code)   (Zero Ports / Firewall)  (Wi-Fi/5G Auto-Reconnect)
+          ▼                       ▼                       ▼
+  🖥️ Home Desktop / Server    🏢 Office Workstation     💻 Roaming Laptop
+     mgy / mgy node            mgy node -tunnel         mgy node -tunnel
+  (Offline snapshots kept)    (read_only / deny_paths) (Seamless roaming)
+```
+
+### Which Edition Should You Choose?
+- ✅ **Choose this Enhanced Edition** if you use **2+ machines across different networks** (home + office + laptop), run a **home soft router / NAS / VPS** with your own domain for a self-hosted 24/7 Hub, want zero port-forwarding / zero VPN NAT traversal, or need offline snapshots, `read_only` / `deny_paths` policies, and cross-node `/btw` + slash-command fixes.
+- ✅ **Use Upstream Original** if you only use **1 main computer** or keep all machines inside the **same LAN** — install directly from [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile).
+
+> 🤝 **Bug Reports, Feature Requests & Feedback Welcome**: This fork started out to scratch my own itch for cross-network multi-machine development. **My time and skills are limited**, so there are bound to be rough edges or room for improvement — constructive feedback and corrections are always warmly welcome! If you run into any bugs, hit a deployment snag, or have feature ideas, please feel free to open a [**GitHub Issue**](https://github.com/tuzkil/antigravity-mobile/issues) or submit a PR.
+
+---
+
 ## 🚀 Why This Enhanced Edition? (vs Upstream Native `mgy hub`)
 
 | Capability | Upstream Native `mgy hub` (`v1.3.0+`) | This Enhanced Fork (`mgy-hub` Enhanced) |
