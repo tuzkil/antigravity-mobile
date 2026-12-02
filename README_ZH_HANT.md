@@ -111,6 +111,22 @@ mgy
 ```
 閘道於前景啟動後自動接入多地域 E2EE 中繼池（**免下載 `cloudflared`**），並於終端機顯示**永久專屬公網子網域（`https://<8位ID>.multigravity.app`）**與一次性配對 QR Code，手機掃碼或 PC 瀏覽器輸入配對碼即可秒連。
 
+### 4. ⚠️ 從原作者原版切換至本增強版（風險提示與操作說明）
+
+> [!WARNING]
+> **切換前請先了解：**
+> 1. **非官方社群分支**：本增強版為基於上游 MIT 授權維護的社群擴充版，請評估後再部署於生產或敏感環境。
+> 2. **自動更新來源變更**：切換後 `mgy update` 與手機 App 閘道更新會預設改抓 **`tuzkil/antigravity-mobile`**，不會第一時間跟隨原作者發版。
+> 3. **Homebrew / WinGet 覆蓋風險**：若先前透過 `brew install GHSaiMo/tap/mgy` 或 `winget install GHSaiMo.Multigravity` 安裝原版，**請務必先解除安裝**，避免日後套件管理員升級時把增強版覆蓋回原版。
+> 4. **公網反代安全**：啟用跨公網反向 WSS 隧道時請使用 ≥32 位元組隨機 `MGY_HUB_SECRET`、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1`、正式 TLS 憑證（生產環境嚴禁 `-insecure`）並建議啟用 `MGY_FORCE_E2EE=1`。
+
+**無損切換步驟（`~/.multigravity/` 設定與手機配對憑證完全相容，無須重新掃碼）：**
+1. 先備份設定：`cp -r ~/.multigravity ~/.multigravity.bak`（Windows：`Copy-Item -Recurse "$HOME\.multigravity" "$HOME\.multigravity.bak"`）。
+2. 若曾用 Homebrew / WinGet 安裝原版，先執行 `brew uninstall mgy` 或 `winget uninstall GHSaiMo.Multigravity`（不影響 `~/.multigravity/`）。
+3. 執行上方本倉庫一鍵安裝腳本，或直接執行 `MULTIGRAVITY_REPO=tuzkil/antigravity-mobile mgy update -force` 覆蓋切換。
+4. 執行 `mgy service restart` 重啟背景服務，並以 `mgy version`（應含 `-hub.`）與 `mgy update help` 確認預設來源已切至 `tuzkil/antigravity-mobile`。
+5. **隨時切回原版**：執行 `MULTIGRAVITY_REPO=GHSaiMo/antigravity-mobile mgy update -force && mgy service restart` 即可無損還原。
+
 ---
 
 ## 🖼️ 介面一覽

@@ -145,6 +145,73 @@ mgy
 ```
 単体起動時は E2EE リレー経由で自動接続し QR コードを表示します。同一 LAN 内の 6 桁確認コード接続もそのまま利用できます（[docs/hub_guide_ja.md](docs/hub_guide_ja.md)）。
 
+### 4. ⚠️ 上流オリジナル版からの切り替え（リスク注意事項・手順）
+
+> [!WARNING]
+> **切り替え前に必ずご確認ください：**
+> 1. **非公式コミュニティフォーク**：本拡張版は MIT ライセンスに基づき個人で保守しているフォークであり、原作者公式リリースではありません。ソースコードと SHA-256 チェックサムは公開していますが、本番環境や重要端末への導入は十分ご確認のうえご判断ください。
+> 2. **自動更新ソースの変更**：切り替え後、`mgy update` およびスマホアプリ内のゲートウェイ更新は **`tuzkil/antigravity-mobile`** を参照するようになります。上流の新バージョンは本フォーク側でマージ・検証後に追従リリースされます。
+> 3. **Homebrew / WinGet 上書きリスク**：以前 `brew install GHSaiMo/tap/mgy` や `winget install GHSaiMo.Multigravity` で上流版を導入している場合、**先にパッケージマネージャー側をアンインストールしてください**。残したままだと次回の `brew upgrade` / `winget upgrade` で上流版に上書きされてしまいます。
+> 4. **公開リバースプロキシのセキュリティ**：インターネット越し逆方向 WSS トンネルを使う場合は、32 バイト以上の強力な `MGY_HUB_SECRET`、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1`、正規 TLS 証明書（本番で `-insecure` 禁止）および `MGY_FORCE_E2EE=1` の併用を強く推奨します。
+
+**データ保持のまま切り替える手順（`~/.multigravity/` の `.env` やスマホのペアリング情報は 100% 互換、再ペアリング不要）：**
+
+1. **既存設定ディレクトリをバックアップ（推奨）**
+   ```bash
+   # macOS / Linux
+   cp -r ~/.multigravity ~/.multigravity.bak
+   ```
+   ```powershell
+   # Windows PowerShell
+   Copy-Item -Recurse "$HOME\.multigravity" "$HOME\.multigravity.bak"
+   ```
+2. **Homebrew / WinGet 経由で導入していた場合は先に解除**（`~/.multigravity/` は消えません）
+   ```bash
+   # macOS / Linux (Homebrew)
+   brew uninstall mgy
+   ```
+   ```powershell
+   # Windows (WinGet)
+   winget uninstall GHSaiMo.Multigravity
+   ```
+3. **本拡張版を上書きインストール（いずれかを選択）**
+   - **方法 A（推奨）**：上記「クイックスタート → 1」の本リポジトリ用ワンライナースクリプト（`install.sh` / `install.ps1`）を実行。
+   - **方法 B（既存スクリプト導入済みユーザー向け即時切替）**：
+     ```bash
+     # macOS / Linux
+     MULTIGRAVITY_REPO=tuzkil/antigravity-mobile mgy update -force
+     ```
+     ```powershell
+     # Windows PowerShell
+     $env:MULTIGRAVITY_REPO="tuzkil/antigravity-mobile"; mgy update -force
+     ```
+4. **バックグラウンドサービスを再起動して確認**
+   ```bash
+   # バックグラウンドサービス運用中は再起動必須（Windows の install.ps1 は自動再起動済み）
+   mgy service restart
+
+   # バージョンと既定更新リポジトリを確認
+   mgy version        # 1.3.0-hub.1 のように -hub. 付きバージョンが表示されること
+   mgy update help    # MULTIGRAVITY_REPO の既定値が tuzkil/antigravity-mobile であること
+   ```
+   <sub>💡 切替直後に古い更新キャッシュ通知が残る場合は `~/.multigravity/update_check.json` を削除するか `mgy update -check` を実行してください。</sub>
+
+<details>
+<summary>↩️ いつでも上流オリジナル版へ戻す方法</summary>
+
+```bash
+# macOS / Linux（既存ペアリング情報を保持したまま上流最新安定版へ戻せます）
+MULTIGRAVITY_REPO=GHSaiMo/antigravity-mobile mgy update -force
+mgy service restart
+```
+
+```powershell
+# Windows PowerShell
+$env:MULTIGRAVITY_REPO="GHSaiMo/antigravity-mobile"; mgy update -force
+```
+または [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) の公式インストーラー／`brew install GHSaiMo/tap/mgy` を再実行してください。
+</details>
+
 ---
 
 ## 🖼️ 画面イメージ

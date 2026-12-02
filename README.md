@@ -149,6 +149,73 @@ mgy
 ```
 单机启动后自动接入 E2EE 中继并打印配对二维码；需要同一局域网 6 位确认码热配对同样开箱即用（详见 [docs/hub_guide.md](docs/hub_guide.md)）。
 
+### 4. ⚠️ 从原作者原版切换到本增强版（风险提示与操作说明）
+
+> [!WARNING]
+> **切换前风险提示（请先阅读）：**
+> 1. **非官方社区分支**：本增强版为基于上游 MIT 协议维护的社区个人增强分支，非原作者官方发布；虽全部开源并提供 SHA-256 校验，请评估后再用于生产或敏感环境。
+> 2. **自动更新源变更**：切换后，内置 `mgy update` 与手机 App「一键更新网关」将默认改从 **`tuzkil/antigravity-mobile`** 拉取更新，不再跟随原作者第一时间同步发版（需待本分支合并测试后发布对应新版）。
+> 3. **Homebrew / WinGet 覆盖风险**：若你此前通过 `brew install GHSaiMo/tap/mgy` 或 `winget install GHSaiMo.Multigravity` 安装过原版，**务必先卸载包管理器中的原版**，否则下次执行 `brew upgrade` / `winget upgrade` 会悄悄把增强版覆盖回原版。
+> 4. **公网反代安全边界**：若启用跨公网反向 WSS 隧道，请务必配置 ≥32 字节强随机 `MGY_HUB_SECRET`、开启 `MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` 与正式 TLS 证书（生产环境严禁 `-insecure`），并建议开启 `MGY_FORCE_E2EE=1`。
+
+**无损切换步骤（`~/.multigravity/` 下的 `.env` 与手机配对凭据 100% 兼容，无需重新扫码配对）：**
+
+1. **备份现有配置目录（建议，方便随时回滚）**
+   ```bash
+   # macOS / Linux
+   cp -r ~/.multigravity ~/.multigravity.bak
+   ```
+   ```powershell
+   # Windows PowerShell
+   Copy-Item -Recurse "$HOME\.multigravity" "$HOME\.multigravity.bak"
+   ```
+2. **如果此前使用包管理器安装过原版，先解除包管理器托管**（不会删除 `~/.multigravity/` 数据）
+   ```bash
+   # macOS / Linux (Homebrew 用户)
+   brew uninstall mgy
+   ```
+   ```powershell
+   # Windows (WinGet 用户)
+   winget uninstall GHSaiMo.Multigravity
+   ```
+3. **覆盖安装本增强版（二选一）**
+   - **方式 A（推荐，全平台通用）**：直接执行上方「极速开始 → 1」中的本仓库一键安装脚本（`install.sh` / `install.ps1`）。
+   - **方式 B（原版脚本安装老用户极速切换）**：直接利用现有 `mgy update` 指定本仓库覆盖：
+     ```bash
+     # macOS / Linux
+     MULTIGRAVITY_REPO=tuzkil/antigravity-mobile mgy update -force
+     ```
+     ```powershell
+     # Windows PowerShell
+     $env:MULTIGRAVITY_REPO="tuzkil/antigravity-mobile"; mgy update -force
+     ```
+4. **重启后台服务并验证切换成功**
+   ```bash
+   # 若曾安装后台守护服务，必须重启以加载新二进制（Windows 安装脚本已自动重启）
+   mgy service restart
+
+   # 验证版本与默认更新源已切换为增强版
+   mgy version        # 应显示 1.3.0-hub.1 等带 -hub. 的版本号
+   mgy update help    # 确认 MULTIGRAVITY_REPO 默认值为 tuzkil/antigravity-mobile
+   ```
+   <sub>💡 若刚切换完仍看到旧版缓存提示，删除 `~/.multigravity/update_check.json` 或执行 `mgy update -check` 刷新即可。</sub>
+
+<details>
+<summary>↩️ 如何随时无损切回原作者原版？</summary>
+
+```bash
+# macOS / Linux：一键切回上游官方最新正式版（保留现有配对数据；增强版专属反向隧道参数原版会自动忽略）
+MULTIGRAVITY_REPO=GHSaiMo/antigravity-mobile mgy update -force
+mgy service restart
+```
+
+```powershell
+# Windows PowerShell
+$env:MULTIGRAVITY_REPO="GHSaiMo/antigravity-mobile"; mgy update -force
+```
+也可直接重新运行原作者仓库 [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) 的官方安装脚本或 `brew install GHSaiMo/tap/mgy`。
+</details>
+
 ---
 
 ## 🖼️ 界面一览

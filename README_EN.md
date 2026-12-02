@@ -145,6 +145,73 @@ mgy
 ```
 Launches standalone `mgy` with automatic E2EE relay and QR code pairing; same-LAN 6-digit pair codes also work out of the box (see [docs/hub_guide_en.md](docs/hub_guide_en.md)).
 
+### 4. ⚠️ Migrating from Upstream Original `mgy` (Risks & Instructions)
+
+> [!WARNING]
+> **Please read before switching from upstream:**
+> 1. **Community-Maintained Fork**: This is an independent MIT-licensed community fork, not an official release from the upstream author. Source code and SHA-256 checksums are public — please review before deploying to production or sensitive environments.
+> 2. **Self-Update Source Changes**: After switching, `mgy update` and the mobile app's in-app gateway updater will pull from **`tuzkil/antigravity-mobile`** instead of upstream. Upstream releases will arrive here only after rebase + test verification.
+> 3. **Homebrew / WinGet Overwrite Risk**: If you originally installed upstream via `brew install GHSaiMo/tap/mgy` or `winget install GHSaiMo.Multigravity`, **uninstall the package-manager copy first** — otherwise a future `brew upgrade` / `winget upgrade` will silently overwrite this enhanced edition back to upstream.
+> 4. **Public Reverse-Proxy Hygiene**: When enabling cross-internet reverse WSS tunnels, always use a 32+ byte random `MGY_HUB_SECRET`, `MULTIGRAVITY_DISABLE_QUERY_TOKEN=1`, valid TLS certificates (never `-insecure` in production), and preferably `MGY_FORCE_E2EE=1`.
+
+**Lossless Migration Steps (100% compatible with existing `~/.multigravity/` configs and paired phones — no re-pairing needed):**
+
+1. **Back up your data directory (recommended)**
+   ```bash
+   # macOS / Linux
+   cp -r ~/.multigravity ~/.multigravity.bak
+   ```
+   ```powershell
+   # Windows PowerShell
+   Copy-Item -Recurse "$HOME\.multigravity" "$HOME\.multigravity.bak"
+   ```
+2. **If installed via Homebrew or WinGet, detach package-manager control first** (keeps `~/.multigravity/` intact)
+   ```bash
+   # macOS / Linux (Homebrew)
+   brew uninstall mgy
+   ```
+   ```powershell
+   # Windows (WinGet)
+   winget uninstall GHSaiMo.Multigravity
+   ```
+3. **Install this Enhanced Edition over the existing binary (choose one)**
+   - **Option A (Recommended)**: Run the one-line install script in Quick Start Step 1 above (`install.sh` / `install.ps1`).
+   - **Option B (Fast in-place switch for script-installed users)**:
+     ```bash
+     # macOS / Linux
+     MULTIGRAVITY_REPO=tuzkil/antigravity-mobile mgy update -force
+     ```
+     ```powershell
+     # Windows PowerShell
+     $env:MULTIGRAVITY_REPO="tuzkil/antigravity-mobile"; mgy update -force
+     ```
+4. **Restart the background service & verify**
+   ```bash
+   # Required if running mgy as a background service (Windows install.ps1 restarts automatically)
+   mgy service restart
+
+   # Verify version & default update repo
+   mgy version        # Expected: 1.3.0-hub.1 (with -hub. suffix)
+   mgy update help    # Confirm MULTIGRAVITY_REPO defaults to tuzkil/antigravity-mobile
+   ```
+   <sub>💡 If a stale upstream update notice appears right after switching, remove `~/.multigravity/update_check.json` or run `mgy update -check`.</sub>
+
+<details>
+<summary>↩️ How to roll back to Upstream Original at any time</summary>
+
+```bash
+# macOS / Linux (preserves paired devices; enhanced-only tunnel flags are ignored by upstream)
+MULTIGRAVITY_REPO=GHSaiMo/antigravity-mobile mgy update -force
+mgy service restart
+```
+
+```powershell
+# Windows PowerShell
+$env:MULTIGRAVITY_REPO="GHSaiMo/antigravity-mobile"; mgy update -force
+```
+Or re-run the official installer from [GHSaiMo/antigravity-mobile](https://github.com/GHSaiMo/antigravity-mobile) / `brew install GHSaiMo/tap/mgy`.
+</details>
+
 ---
 
 ## 🖼️ Interface Gallery
