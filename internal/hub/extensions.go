@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"antigravity-mobile/internal/auth"
@@ -851,7 +852,7 @@ func (h *Hub) authorizeEventCascadeClaim(ctx context.Context, local http.Handler
 		}
 	}
 
-	// Unindexed (or previous owner was removed/disabled): verify neither local nor any other online node owns cid.
+	// Unindexed (or previous owner was removed/disabled): verify neither local nor any other enabled peer owns cid.
 	if !h.opts.Headless && local != nil && h.probeLocalCascade(ctx, local, cid) {
 		h.indexCascade(cid, LocalNodeID)
 		return false
@@ -863,6 +864,18 @@ func (h *Hub) authorizeEventCascadeClaim(ctx context.Context, local http.Handler
 			peers = append(peers, n)
 		}
 	}
+	// Check offline snapshots first so an offline peer's known cascade cannot be claimed on cold cache.
+	if h.ext != nil {
+		for _, peer := range peers {
+			if _, snap, ok := h.ext.offlineTrajectories(peer.ID); ok {
+				if _, exists := snap[cid]; exists {
+					h.indexCascade(cid, peer.ID)
+					return false
+				}
+			}
+		}
+	}
+	var anyPeerUnreachable atomic.Bool
 	if len(peers) > 0 {
 		probeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -872,12 +885,17 @@ func (h *Hub) authorizeEventCascadeClaim(ctx context.Context, local http.Handler
 			wg.Add(1)
 			go func(p NodeConfig) {
 				defer wg.Done()
-				if owns, _ := h.probeRemoteNodeOwnsCascade(probeCtx, p, cid); owns {
+				owns, reachable := h.probeRemoteNodeOwnsCascade(probeCtx, p, cid)
+				if owns {
 					select {
 					case hitCh <- p.ID:
 						cancel()
 					default:
 					}
+					return
+				}
+				if !reachable {
+					anyPeerUnreachable.Store(true)
 				}
 			}(peer)
 		}
@@ -890,7 +908,12 @@ func (h *Hub) authorizeEventCascadeClaim(ctx context.Context, local http.Handler
 			return false
 		}
 	}
-	h.indexCascade(cid, claimingNode.ID)
+	// Only record permanent route ownership if every enabled peer was reachable and confirmed absence.
+	// When any peer was unreachable ("temporarily unknown"), leave cascadeIndex unpinned so future
+	// requests probe live instead of permanently routing to a potentially conflicting node.
+	if !anyPeerUnreachable.Load() {
+		h.indexCascadeIfUnownedOrSame(cid, claimingNode.ID)
+	}
 	return true
 }
 
@@ -1479,7 +1502,7 @@ func (h *Hub) handleProjectCreateRoute(w http.ResponseWriter, r *http.Request, l
 		local.ServeHTTP(w, cloneLocalRequest(r, bodyBytes))
 		return
 	}
-	h.forwardHTTPToNode(w, r, remoteNode, "", overrideQuery, bodyBytes, func(statusCode int, _ []byte) {
+	h.forwardHTTPToNodeStatusHook(w, r, remoteNode, "", overrideQuery, bodyBytes, func(statusCode int) {
 		if statusCode >= 200 && statusCode < 300 {
 			h.BumpEvents()
 		}
@@ -1794,7 +1817,7 @@ func (h *Hub) handleSubagentStopRoute(w http.ResponseWriter, r *http.Request, lo
 			return
 		}
 	}
-	h.forwardHTTPToNode(w, r, remoteNode, "", overrideQuery, bodyBytes, func(statusCode int, _ []byte) {
+	h.forwardHTTPToNodeStatusHook(w, r, remoteNode, "", overrideQuery, bodyBytes, func(statusCode int) {
 		if statusCode >= 200 && statusCode < 300 {
 			h.BumpEvents()
 		}
@@ -1931,13 +1954,17 @@ func (h *Hub) findNodeByID(nodeID string) (NodeConfig, bool) {
 }
 
 // prepareRegisteredNodeCredentials enforces existing-node takeover protection on /api/v1/hub/register,
-// allows first-time onboarding of pre-seeded policy nodes (Token == ""), rotates legacy derived tokens,
-// and mints independent high-entropy random tokens for newly registered nodes.
+// blocks revoked nodes (PendingEnroll) from non-pinned re-registration, allows first-time onboarding of
+// pre-seeded policy nodes (Token == "" && !PendingEnroll), rotates legacy derived tokens, and mints
+// independent high-entropy random tokens for newly registered nodes.
 func (h *Hub) prepareRegisteredNodeCredentials(nodeID, reqToken, transport string) (canonID, token string, status int, err error) {
 	reqToken = strings.TrimSpace(reqToken)
 	if existing, exists := h.findNodeByID(nodeID); exists {
 		if !existing.Enabled {
 			return "", "", http.StatusForbidden, fmt.Errorf("node is disabled")
+		}
+		if existing.PendingEnroll {
+			return "", "", http.StatusForbidden, fmt.Errorf("node token revoked; re-enroll with a node-pinned ticket")
 		}
 		if existing.Token == "" {
 			// Pre-seeded policy entry in hub_nodes.json: allow first-time authenticated enrollment.
@@ -1957,6 +1984,164 @@ func (h *Hub) prepareRegisteredNodeCredentials(nodeID, reqToken, transport strin
 		return "", "", http.StatusConflict, fmt.Errorf("tunnel already connected for node_id")
 	}
 	return nodeID, MintRandomNodeToken(), 0, nil
+}
+
+type explicitEnrollParams struct {
+	EnrollToken   string
+	ReqNodeID     string
+	ReqName       string
+	ReqOS         string
+	ReqVersion    string
+	ReqToken      string
+	Transport     string
+	BaseURL       string
+	IsTunnelDial  bool
+	ClientIP      string
+	RecordFailure func() bool
+	ClearFailure  func()
+}
+
+// authenticateExplicitEnroll handles explicit one-time enrollment tickets uniformly across BOTH
+// POST /api/v1/hub/register and GET /api/v1/hub/tunnel:
+//   - Checks short-lived idempotent retry receipts so dropped initial responses recover cleanly.
+//   - Validates the explicit ticket BEFORE ever trusting an existing NodeToken (never silently drops new policy).
+//   - Enforces node-pinned ticket requirement on revoked (PendingEnroll) nodes.
+//   - Merges existing + ticket policy atomically, rotates to a fresh random NodeToken, and records a retry receipt.
+func (h *Hub) authenticateExplicitEnroll(p explicitEnrollParams) (NodeConfig, int, string, bool) {
+	reqNodeID := SanitizeNodeID(p.ReqNodeID)
+	reqToken := strings.TrimSpace(p.ReqToken)
+
+	// 1. Idempotent retry recovery (within short TTL before first authenticated request).
+	if rec, ok := h.store.LookupEnrollReceipt(p.EnrollToken); ok {
+		if node, exists := h.findNodeByID(rec.NodeID); exists &&
+			node.Enabled && !node.PendingEnroll &&
+			ConstantTimeEquals(node.Token, rec.NodeToken) {
+			reqIDMatch := (reqNodeID == "" && rec.ReqNodeID == "") ||
+				(reqNodeID != "" && (strings.EqualFold(reqNodeID, node.ID) ||
+					(rec.ReqNodeID != "" && strings.EqualFold(reqNodeID, rec.ReqNodeID))))
+			if reqIDMatch {
+				if p.IsTunnelDial && h.tunnels != nil && h.tunnels.IsConnected(node.ID) {
+					return NodeConfig{}, http.StatusConflict, "tunnel already connected for node_id", false
+				}
+				if p.ClearFailure != nil {
+					p.ClearFailure()
+				}
+				return node, 0, "", false
+			}
+		}
+	}
+
+	// 2. Validate ticket without falling back to an existing NodeToken.
+	ticket, ok := h.store.PeekEnrollToken(p.EnrollToken)
+	if !ok {
+		throttled := p.RecordFailure != nil && p.RecordFailure()
+		if throttled {
+			return NodeConfig{}, http.StatusTooManyRequests, "too many failed registration attempts", true
+		}
+		return NodeConfig{}, http.StatusUnauthorized, "unauthorized: invalid or expired enroll token", false
+	}
+
+	// 3. Resolve target NodeID and verify eligibility on existing nodes.
+	tokNode, tokOK := h.store.ValidateNodeToken(reqToken)
+	nodeID := reqNodeID
+	if ticket.NodeID != "" {
+		nodeID = ticket.NodeID
+	} else if tokOK && (reqNodeID == "" || strings.EqualFold(reqNodeID, tokNode.ID)) {
+		nodeID = tokNode.ID
+	}
+	if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
+		nodeID = SanitizeNodeID(p.ReqName)
+	}
+	if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
+		if ticket.NodeName != "" {
+			nodeID = SanitizeNodeID(ticket.NodeName)
+		}
+	}
+	if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
+		nodeID = "node-" + randomHex(4)
+	}
+
+	var preExisting *NodeConfig
+	reEnrollingAuthenticated := false
+	if existing, exists := h.findNodeByID(nodeID); exists {
+		if !existing.Enabled {
+			return NodeConfig{}, http.StatusForbidden, "node is disabled", false
+		}
+		ticketPinnedToExisting := ticket.NodeID != "" && strings.EqualFold(ticket.NodeID, existing.ID)
+		hasMatchingToken := existing.Token != "" && !existing.PendingEnroll && ConstantTimeEquals(reqToken, existing.Token)
+		if existing.PendingEnroll {
+			if !ticketPinnedToExisting {
+				return NodeConfig{}, http.StatusForbidden, "node token revoked; re-enroll with a node-pinned ticket", false
+			}
+		} else if existing.Token != "" {
+			if !hasMatchingToken && !ticketPinnedToExisting {
+				return NodeConfig{}, http.StatusConflict, "node_id already registered; matching node_token or node-pinned enroll ticket required", false
+			}
+		}
+		nodeID = existing.ID
+		cp := existing
+		preExisting = &cp
+		reEnrollingAuthenticated = hasMatchingToken || ticketPinnedToExisting
+	}
+
+	if p.IsTunnelDial && !reEnrollingAuthenticated && h.tunnels != nil && h.tunnels.IsConnected(nodeID) {
+		return NodeConfig{}, http.StatusConflict, "tunnel already connected for node_id", false
+	}
+
+	// 4. Atomically consume the single-use ticket.
+	consumedTicket, consumed := h.store.ConsumeEnrollToken(p.EnrollToken, nodeID)
+	if !consumed {
+		throttled := p.RecordFailure != nil && p.RecordFailure()
+		if throttled {
+			return NodeConfig{}, http.StatusTooManyRequests, "too many failed registration attempts", true
+		}
+		return NodeConfig{}, http.StatusUnauthorized, "unauthorized: enroll token already consumed or expired", false
+	}
+	if p.ClearFailure != nil {
+		p.ClearFailure()
+	}
+
+	name := strings.TrimSpace(p.ReqName)
+	if name == "" && consumedTicket.NodeName != "" {
+		name = consumedTicket.NodeName
+	}
+	if name == "" && preExisting != nil && preExisting.Name != "" {
+		name = preExisting.Name
+	}
+	if name == "" {
+		name = nodeID
+	}
+
+	finalBaseURL := p.BaseURL
+	if p.Transport == TransportTunnel {
+		finalBaseURL = TunnelBaseURL(nodeID)
+	}
+	readOnly, denyPaths := MergeNodePolicy(preExisting, &consumedTicket)
+	freshToken := MintRandomNodeToken()
+
+	cfg, err := h.store.UpsertNode(NodeConfig{
+		ID:            nodeID,
+		Name:          name,
+		BaseURL:       finalBaseURL,
+		Token:         freshToken,
+		OS:            strings.TrimSpace(p.ReqOS),
+		Version:       strings.TrimSpace(p.ReqVersion),
+		Transport:     p.Transport,
+		ReadOnly:      readOnly,
+		DenyPaths:     denyPaths,
+		Static:        false,
+		PendingEnroll: false,
+		Enabled:       true,
+	})
+	if err != nil {
+		return NodeConfig{}, http.StatusBadRequest, err.Error(), false
+	}
+
+	h.store.RecordEnrollReceipt(p.EnrollToken, reqNodeID, cfg)
+	if !p.IsTunnelDial && preExisting != nil && h.tunnels != nil {
+		h.tunnels.Disconnect(cfg.ID)
+	}
+	return cfg, 0, "", false
 }
 
 // IssueEnrollToken mints a short-lived single-use node enrollment ticket.
@@ -2971,52 +3156,87 @@ func (e *hubExtensions) checkWorktreePRRemotePolicy(ctx context.Context, node No
 // Per-Device Focus Tracking, & /gateway/slash-commands Focus / Aggregation
 // =========================================================================
 
-func (h *Hub) buildCascadeResponseInspector(r *http.Request, targetNodeID, reqPath, cascadeID string, isRemote bool) func(statusCode int, respBody []byte) {
+type cascadeResponseHooks struct {
+	onStatus    func(statusCode int)
+	inspectBody func(statusCode int, respBody []byte)
+}
+
+type statusHookResponseWriter struct {
+	http.ResponseWriter
+	statusCode  int
+	wroteHeader bool
+}
+
+func (s *statusHookResponseWriter) WriteHeader(code int) {
+	if !s.wroteHeader {
+		s.statusCode = code
+		s.wroteHeader = true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusHookResponseWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (h *Hub) buildCascadeResponseHooks(r *http.Request, targetNodeID, reqPath, cascadeID string, isRemote bool) cascadeResponseHooks {
 	switch {
 	case isRPCMethod(reqPath, "DeleteCascadeTrajectory"):
-		return func(statusCode int, _ []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				if cascadeID != "" {
-					h.removeCascade(cascadeID)
-					if h.ext != nil {
-						h.ext.clearDeviceFocusForCascade(cascadeID)
+		return cascadeResponseHooks{
+			onStatus: func(statusCode int) {
+				if statusCode >= 200 && statusCode < 300 {
+					if cascadeID != "" {
+						h.removeCascade(cascadeID)
+						if h.ext != nil {
+							h.ext.clearDeviceFocusForCascade(cascadeID)
+						}
 					}
+					h.BumpEvents()
 				}
-				h.BumpEvents()
-			}
+			},
 		}
 	case reqPath == "/gateway/cascade/fork" || reqPath == "/gateway/btw/start":
-		return func(statusCode int, respBody []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				if newCID := extractNewCascadeIDFromResponse(respBody); newCID != "" {
-					h.indexCascade(newCID, targetNodeID)
-					if h.ext != nil && r != nil {
-						h.ext.recordDeviceFocus(r, targetNodeID, newCID)
+		return cascadeResponseHooks{
+			inspectBody: func(statusCode int, respBody []byte) {
+				if statusCode >= 200 && statusCode < 300 {
+					if newCID := extractNewCascadeIDFromResponse(respBody); newCID != "" {
+						h.indexCascadeIfUnownedOrSame(newCID, targetNodeID)
+						if h.ext != nil && r != nil {
+							h.ext.recordDeviceFocus(r, targetNodeID, newCID)
+						}
 					}
+					h.BumpEvents()
 				}
-				h.BumpEvents()
-			}
+			},
 		}
 	case reqPath == "/gateway/btw/list":
-		return func(statusCode int, respBody []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				h.indexBtwListResponse(targetNodeID, respBody)
-			}
+		return cascadeResponseHooks{
+			inspectBody: func(statusCode int, respBody []byte) {
+				if statusCode >= 200 && statusCode < 300 {
+					h.indexBtwListResponse(targetNodeID, respBody)
+				}
+			},
 		}
 	case isRemote && reqPath == "/gateway/cascade/proceed/dismiss":
-		return func(statusCode int, respBody []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				h.onCascadeProceedDismissed(respBody, cascadeID)
-			}
+		return cascadeResponseHooks{
+			inspectBody: func(statusCode int, respBody []byte) {
+				if statusCode >= 200 && statusCode < 300 {
+					h.onCascadeProceedDismissed(respBody, cascadeID)
+				}
+			},
 		}
 	case isRemote && r != nil && r.Method == http.MethodPost && !isReadOnlyHubRPC(reqPath):
-		return func(statusCode int, _ []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				h.BumpEvents()
-			}
+		return cascadeResponseHooks{
+			onStatus: func(statusCode int) {
+				if statusCode >= 200 && statusCode < 300 {
+					h.BumpEvents()
+				}
+			},
 		}
 	default:
-		return nil
+		return cascadeResponseHooks{}
 	}
 }
 
@@ -3038,14 +3258,14 @@ func (h *Hub) indexBtwListResponse(targetNodeID string, respBody []byte) {
 		return
 	}
 	if parentCID := firstNonEmpty(env.ParentCascadeID, env.ParentCascadeIDSnake); parentCID != "" {
-		h.indexCascade(parentCID, targetNodeID)
+		h.indexCascadeIfUnownedOrSame(parentCID, targetNodeID)
 	}
 	for _, item := range env.Items {
 		if cid := firstNonEmpty(item.CascadeID, item.CascadeIDSnake); cid != "" {
-			h.indexCascade(cid, targetNodeID)
+			h.indexCascadeIfUnownedOrSame(cid, targetNodeID)
 		}
 		if pcid := firstNonEmpty(item.ParentCascadeID, item.ParentCascadeIDSnake); pcid != "" {
-			h.indexCascade(pcid, targetNodeID)
+			h.indexCascadeIfUnownedOrSame(pcid, targetNodeID)
 		}
 	}
 }
@@ -3693,16 +3913,15 @@ func (h *Hub) resolveRemoteTaskMeta(ctx context.Context, node NodeConfig, taskID
 	var found bool
 	for _, t := range env.Tasks {
 		if t.ConversationID != "" {
-			h.indexCascade(t.ConversationID, node.ID)
+			h.indexCascadeIfUnownedOrSame(t.ConversationID, node.ID)
 		}
 		if t.TaskID != "" {
-			h.indexTask(t.TaskID, node.ID)
-			if h.ext != nil {
+			if h.indexTaskIfUnownedOrSame(t.TaskID, node.ID) && h.ext != nil {
 				h.ext.indexTaskMeta(t.TaskID, node.ID, t.ConversationID, t.LogURI)
 			}
 		}
 		if t.LogURI != "" {
-			h.indexTask(t.LogURI, node.ID)
+			h.indexTaskIfUnownedOrSame(t.LogURI, node.ID)
 		}
 		if t.TaskID == tid {
 			matched = taskMetaEntry{
@@ -3744,16 +3963,15 @@ func (h *Hub) refreshRemoteTaskIndex(ctx context.Context) {
 			}
 			for _, t := range env.Tasks {
 				if t.ConversationID != "" {
-					h.indexCascade(t.ConversationID, node.ID)
+					h.indexCascadeIfUnownedOrSame(t.ConversationID, node.ID)
 				}
 				if t.TaskID != "" {
-					h.indexTask(t.TaskID, node.ID)
-					if h.ext != nil {
+					if h.indexTaskIfUnownedOrSame(t.TaskID, node.ID) && h.ext != nil {
 						h.ext.indexTaskMeta(t.TaskID, node.ID, t.ConversationID, t.LogURI)
 					}
 				}
 				if t.LogURI != "" {
-					h.indexTask(t.LogURI, node.ID)
+					h.indexTaskIfUnownedOrSame(t.LogURI, node.ID)
 				}
 			}
 		}(n, client, timeout)
@@ -3842,9 +4060,11 @@ const (
 
 var validHubRPCMuxPathRe = regexp.MustCompile(`^/(?:api/)?exa\.language_server_pb\.[A-Za-z0-9_.]+/[A-Za-z0-9_]+$`)
 
-func isReadOnlyRPCMuxMethod(rpcPath string) bool {
-	if isReadOnlyHubRPC(rpcPath) {
-		return true
+// isReadOnlyConnectRPCPath unifies read-only ConnectRPC method classification across BOTH
+// HTTP forwarding (isReadOnlyHubRPC) and WebSocket multiplexing (isReadOnlyRPCMuxMethod).
+func isReadOnlyConnectRPCPath(rpcPath string) bool {
+	if !validHubRPCMuxPathRe.MatchString(rpcPath) {
+		return false
 	}
 	idx := strings.LastIndex(rpcPath, "/")
 	if idx < 0 || idx+1 >= len(rpcPath) {
@@ -3871,6 +4091,10 @@ func isReadOnlyRPCMuxMethod(rpcPath string) bool {
 		return true
 	}
 	return false
+}
+
+func isReadOnlyRPCMuxMethod(rpcPath string) bool {
+	return isReadOnlyHubRPC(rpcPath) || isReadOnlyConnectRPCPath(rpcPath)
 }
 
 func decodeRPCMuxOpenBody(body []byte) map[string]any {

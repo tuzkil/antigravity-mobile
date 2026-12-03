@@ -26,13 +26,13 @@ Both installers provide native **English / 简体中文 / 日本語** output (ov
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
 # Official GitHub source pinned to release tag (verifies release archive SHA-256)
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell / Windows Terminal)
 ```powershell
 # Official GitHub source pinned to release tag (verifies release archive SHA-256)
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.ps1 | iex
 ```
 
 #### 🔄 Self-Update Existing Installations
@@ -121,7 +121,7 @@ All gateway configuration, credentials, and logs reside in `~/.multigravity/` (`
 ### Scenario 1: Fresh Online Install & Version Check
 ```bash
 rm -f ~/.local/bin/mgy
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
 which mgy
 mgy version   # Expected: 1.3.0 (or current latest stable)
 ```
@@ -164,11 +164,11 @@ mgy service uninstall      # Stop and remove the background service
 ### Option A: One-Line Online Uninstaller (Recommended)
 ```bash
 # macOS / Linux / Git Bash (pinned release tag)
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.sh | bash
 ```
 ```powershell
 # Windows PowerShell (pinned release tag)
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.ps1 | iex
 ```
 
 ### Option B: Local Uninstaller Flags

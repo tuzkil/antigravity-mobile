@@ -561,6 +561,9 @@ func SetCascadePlanExecute(cascadeID string, enabled bool) {
 		if defaultTrajCache.cascadePlanExecute != nil {
 			delete(defaultTrajCache.cascadePlanExecute, cascadeID)
 		}
+		if defaultTrajCache.cascadePlanExecEnabled != nil {
+			delete(defaultTrajCache.cascadePlanExecEnabled, cascadeID)
+		}
 		return
 	}
 	if defaultTrajCache.cascadePlanExecCleared != nil {
@@ -582,6 +585,51 @@ func SetCascadePlanExecute(cascadeID string, enabled bool) {
 	defaultTrajCache.cascadePlanExecute[cascadeID] = true
 }
 
+// MarkCascadePlanExecuteEnabled records that annotations.planExecute=true has been confirmed
+// upstream for cascadeID during this gateway process lifetime.
+func MarkCascadePlanExecuteEnabled(cascadeID string) {
+	if cascadeID == "" {
+		return
+	}
+	defaultTrajCache.cascadeModelsMu.Lock()
+	defer defaultTrajCache.cascadeModelsMu.Unlock()
+	if defaultTrajCache.cascadePlanExecCleared != nil {
+		delete(defaultTrajCache.cascadePlanExecCleared, cascadeID)
+	}
+	if defaultTrajCache.cascadePlanExecute == nil {
+		defaultTrajCache.cascadePlanExecute = make(map[string]bool)
+	}
+	defaultTrajCache.cascadePlanExecute[cascadeID] = true
+	if defaultTrajCache.cascadePlanExecEnabled == nil {
+		defaultTrajCache.cascadePlanExecEnabled = make(map[string]bool)
+	}
+	if len(defaultTrajCache.cascadePlanExecEnabled) > maxMetadataMapSize {
+		count := 0
+		for k := range defaultTrajCache.cascadePlanExecEnabled {
+			delete(defaultTrajCache.cascadePlanExecEnabled, k)
+			count++
+			if count >= maxMetadataMapSize/2 {
+				break
+			}
+		}
+	}
+	defaultTrajCache.cascadePlanExecEnabled[cascadeID] = true
+}
+
+// NeedsPlanExecuteAnnotationEnable reports whether cascadeID has not yet had
+// annotations.planExecute=true confirmed upstream in this gateway process.
+func NeedsPlanExecuteAnnotationEnable(cascadeID string) bool {
+	if cascadeID == "" {
+		return false
+	}
+	defaultTrajCache.cascadeModelsMu.RLock()
+	defer defaultTrajCache.cascadeModelsMu.RUnlock()
+	if defaultTrajCache.cascadePlanExecEnabled == nil {
+		return true
+	}
+	return !defaultTrajCache.cascadePlanExecEnabled[cascadeID]
+}
+
 // MarkCascadePlanExecuteCleared records that annotations.planExecute=false has been synced
 // for cascadeID during this gateway process lifetime.
 func MarkCascadePlanExecuteCleared(cascadeID string) {
@@ -592,6 +640,9 @@ func MarkCascadePlanExecuteCleared(cascadeID string) {
 	defer defaultTrajCache.cascadeModelsMu.Unlock()
 	if defaultTrajCache.cascadePlanExecute != nil {
 		delete(defaultTrajCache.cascadePlanExecute, cascadeID)
+	}
+	if defaultTrajCache.cascadePlanExecEnabled != nil {
+		delete(defaultTrajCache.cascadePlanExecEnabled, cascadeID)
 	}
 	if defaultTrajCache.cascadePlanExecCleared == nil {
 		defaultTrajCache.cascadePlanExecCleared = make(map[string]bool)

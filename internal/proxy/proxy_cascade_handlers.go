@@ -703,8 +703,10 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			nowPlanExecute := cascadeConfigHasPlanExecute(rawMap["cascadeConfig"])
 			if nowPlanExecute {
 				SetCascadePlanExecute(cascadeID, true)
-				if !wasPlanExecute && cascadeID != "" && port > 0 {
-					p.setCascadePlanExecuteAnnotation(cascadeID, port, token, true)
+				if (!wasPlanExecute || NeedsPlanExecuteAnnotationEnable(cascadeID)) && cascadeID != "" && port > 0 {
+					if p.setCascadePlanExecuteAnnotation(cascadeID, port, token, true) {
+						MarkCascadePlanExecuteEnabled(cascadeID)
+					}
 				}
 			} else {
 				// Always explicitly disable Plan & Execute on non-Orchestrator turns so upstream never

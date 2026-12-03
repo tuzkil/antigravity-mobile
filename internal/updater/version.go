@@ -38,6 +38,8 @@ type parsedSemVer struct {
 	major      int
 	minor      int
 	patch      int
+	tier       int // -1 = prerelease, 0 = stable, +1 = post-release (-hub.N)
+	hubRev     int
 	prerelease string
 	valid      bool
 }
@@ -68,13 +70,34 @@ func parseSemVer(raw string) parsedSemVer {
 		}
 		nums[i] = n
 	}
-	return parsedSemVer{
+	v := parsedSemVer{
 		major:      nums[0],
 		minor:      nums[1],
 		patch:      nums[2],
 		prerelease: pre,
 		valid:      true,
 	}
+	if pre != "" {
+		// Treat "-hub.<N>" (optionally followed by "-<pre>") as post-releases built on top of
+		// base major.minor.patch so 1.3.0-hub.5 > 1.3.0-hub.4 > 1.3.0 > 1.3.0-rc.1 while 1.3.1 > 1.3.0-hub.99.
+		if strings.HasPrefix(pre, "hub.") {
+			rest := pre[len("hub."):]
+			revStr := rest
+			subPre := ""
+			if dash := strings.IndexByte(rest, '-'); dash >= 0 {
+				revStr = rest[:dash]
+				subPre = rest[dash+1:]
+			}
+			if rev, err := strconv.Atoi(revStr); err == nil && rev >= 0 {
+				v.tier = 1
+				v.hubRev = rev
+				v.prerelease = subPre
+				return v
+			}
+		}
+		v.tier = -1
+	}
+	return v
 }
 
 // CompareVersions compares two semantic version strings (with or without leading "v").
@@ -113,7 +136,19 @@ func CompareVersions(a, b string) int {
 		return -1
 	}
 
-	// Stable release > prerelease of same major.minor.patch
+	// Post-release (-hub.N, tier +1) > stable release (tier 0) > prerelease (tier -1).
+	if pa.tier != pb.tier {
+		if pa.tier > pb.tier {
+			return 1
+		}
+		return -1
+	}
+	if pa.tier == 1 && pa.hubRev != pb.hubRev {
+		if pa.hubRev > pb.hubRev {
+			return 1
+		}
+		return -1
+	}
 	if pa.prerelease == pb.prerelease {
 		return 0
 	}

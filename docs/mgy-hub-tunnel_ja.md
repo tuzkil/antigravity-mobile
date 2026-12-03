@@ -170,9 +170,9 @@ mgy pair         # モバイルアプリ用のワンタイム QR コードを表
 
 - **`HandleTunnel`（`/api/v1/hub/tunnel`）**：IP 単位レート制限（`30/min`）、認証失敗の指数バックオフロックアウト（`429` + `Retry-After`）、ブラウザ `Origin` / `Sec-Fetch-*` 拒否（`403`）、WebSocket フレーム上限 `4 MiB`、独立ランダム `node_token` による乗っ取り防止（`409`）、無効化ノード遮断（`403`）、公開リバースプロキシでの 6 桁コード拒否。
 - **`handleNodeRegister`（`/api/v1/hub/register`）**：LAN ノード向けの `registerRL` 制限と LAN 境界チェックを維持しつつ、`transport == "tunnel"` の公開リバースプロキシ経由登録はワンタイム登録トークンまたは厳格認証通過後のみ許可し、事前設定とチケットの `deny_paths` / `read_only` をトンネル登録と同一ロジックで統合。
-- **`deny_paths` の二重適用**：Hub 側（リクエスト検証＋検索結果フィルタ）と対象ノード側（ファイル探索・コード検索・`@` メンション・ディレクトリ参照・ファイル読み込み・Git 操作 `status`/`commit`/`push`/`discard`＋シンボリックリンク解決）の両方で禁止サブディレクトリを遮断。
+- **`deny_paths` の二重適用とインタラクティブ端末の隔離境界**：Hub 側（リクエスト検証＋オンライン／オフラインのプロジェクト・検索フィルタ）と対象ノード側（ファイル探索・コード検索・`@` メンション・ディレクトリ参照／作成・クローン・スナップショット・アーカイブ読取・Git／Worktree 操作 `status`/`commit`/全履歴 `push`/`checkout`/`discard`/`worktree`＋シンボリックリンク・`/` 判定）の両方で遮断します。なお `deny_paths` はゲートウェイ／Hub の API 層で機能するため、書き込み可能ノードでインタラクティブ端末（`/gateway/terminal/*`）を使う場合は OS ユーザー権限を継承します。厳格な隔離が必要なホストでは `read_only: true` または最小権限 OS ユーザー／コンテナで運用してください。
 - **E2EE 強制（`MGY_FORCE_E2EE=1`）**：モバイルクライアント通信をすべて E2EE で保護しつつ、内部の `/api/v1/hub/{register,tunnel,internal/event}` 経路は正常稼働を維持。
-- **本番運用チェックリスト**：Hub は `127.0.0.1:58900` にバインドして TLS リバースプロキシ配下へ配置、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` と `MGY_HUB_DISABLE_LEGACY_TOKENS=1` を有効化、`hub.env` はリポジトリ／Docker ビルドコンテキスト外へ配置（`chmod 600`）、ワークステーション追加は `mgy hub enroll` を利用、重要ホストには `read_only` / `deny_paths` を適用。
+- **本番運用チェックリスト**：Hub は `127.0.0.1:58900` にバインドして TLS リバースプロキシ配下へ配置、`MULTIGRAVITY_DISABLE_QUERY_TOKEN=1` と `MGY_HUB_DISABLE_LEGACY_TOKENS=1` を有効化、`hub.env` はリポジトリ／Docker ビルドコンテキスト外へ配置（`chmod 600`）、ワークステーション追加は `mgy hub enroll` を利用（launchd 等へ `MGY_HUB_SECRET` を配布しない）、重要ホストには `read_only` / `deny_paths` を適用。
 
 ---
 

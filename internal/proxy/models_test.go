@@ -1691,3 +1691,82 @@ func TestHandleSendUserCascadeMessage_RetriesPlanExecuteClearAfter503(t *testing
 		t.Fatalf("expected exactly 2 UpdateConversationAnnotations attempts (1 failed 503 + 1 retry 200), got %d", gotAttempts)
 	}
 }
+
+func TestHandleSendUserCascadeMessage_RetriesPlanExecuteEnableAfter503(t *testing.T) {
+	resetLiveModels(t)
+	cid := "cid-retry-503-enable"
+	t.Cleanup(func() {
+		defaultTrajCache.cascadeModelsMu.Lock()
+		delete(defaultTrajCache.cascadeModels, cid)
+		delete(defaultTrajCache.cascadePlanExecute, cid)
+		delete(defaultTrajCache.cascadePlanExecEnabled, cid)
+		delete(defaultTrajCache.cascadePlanExecCleared, cid)
+		defaultTrajCache.cascadeModelsMu.Unlock()
+		defaultTrajCache.cascadeConfigsMu.Lock()
+		delete(defaultTrajCache.cascadeConfigs, cid)
+		defaultTrajCache.cascadeConfigsMu.Unlock()
+	})
+
+	var annMu sync.Mutex
+	enableAttempts := 0
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/UpdateConversationAnnotations") {
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ann, _ := body["annotations"].(map[string]interface{})
+			if ann["planExecute"] == true {
+				annMu.Lock()
+				enableAttempts++
+				attempt := enableAttempts
+				annMu.Unlock()
+				if attempt == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"transient 503"}`))
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	port, token := p.ActiveUpstream()
+
+	okRP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	// 1st Orchestrator turn: UpdateConversationAnnotations(planExecute: true) returns 503 -> must remain pending retry!
+	req1 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cid+`","text":"first orch turn"}`))
+	req1.Header.Set("X-Antigravity-Model", "gemini-pro-orchestrator-neon-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), req1, okRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+	if !NeedsPlanExecuteAnnotationEnable(cid) {
+		t.Fatalf("expected NeedsPlanExecuteAnnotationEnable to remain true after 503 failure")
+	}
+
+	// 2nd Orchestrator turn: retries UpdateConversationAnnotations(planExecute: true) -> gets 200 -> confirmed!
+	req2 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cid+`","text":"second orch turn"}`))
+	req2.Header.Set("X-Antigravity-Model", "gemini-pro-orchestrator-neon-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), req2, okRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+	if NeedsPlanExecuteAnnotationEnable(cid) {
+		t.Fatalf("expected NeedsPlanExecuteAnnotationEnable to become false after 200 success")
+	}
+
+	// 3rd Orchestrator turn: already confirmed -> no extra RPC!
+	req3 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cid+`","text":"third orch turn"}`))
+	req3.Header.Set("X-Antigravity-Model", "gemini-pro-orchestrator-neon-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), req3, okRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+
+	annMu.Lock()
+	got := enableAttempts
+	annMu.Unlock()
+	if got != 2 {
+		t.Fatalf("expected exactly 2 planExecute=true annotation attempts (1 failed 503 + 1 retry 200), got %d", got)
+	}
+}

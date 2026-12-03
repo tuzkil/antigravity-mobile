@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-   <b>增强版下载</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.4)</a> &nbsp;·&nbsp; <b>完整部署手册</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>部署模板</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>官方 iOS 客户端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
+   <b>增强版下载</b>：<a href="https://github.com/tuzkil/antigravity-mobile/releases/latest">Releases (v1.3.0-hub.5)</a> &nbsp;·&nbsp; <b>完整部署手册</b>：<a href="docs/mgy-hub-tunnel.md">中文</a> / <a href="docs/mgy-hub-tunnel_en.md">EN</a> / <a href="docs/mgy-hub-tunnel_ja.md">日本語</a> &nbsp;·&nbsp; <b>部署模板</b>：<a href="deploy/README.md">deploy/</a> &nbsp;·&nbsp; <b>官方 iOS 客户端</b>：<a href="https://apps.apple.com/app/id6835508934">App Store</a> &nbsp;·&nbsp; <b>上游原版</b>：<a href="https://github.com/GHSaiMo/antigravity-mobile">GHSaiMo/antigravity-mobile</a>
 </p>
 
 ---
@@ -92,12 +92,12 @@
 
 **macOS / Linux / Windows (Git Bash) — GitHub 官方直连（推荐）：**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell) — GitHub 官方直连（推荐）：**
 ```powershell
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -106,13 +106,13 @@ irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scr
 > 为避免第三方镜像站篡改安装脚本的风险，**不建议**将第三方镜像返回的脚本直接通过管道喂给 `bash` 或 `iex`。如无法直接访问 `raw.githubusercontent.com`，建议采用以下两种安全方式之一：
 
 1. **下载预编译压缩包并用官方 `checksums.txt` 校验 SHA-256**：
-   从 [Releases (`v1.3.0-hub.4`)](https://github.com/tuzkil/antigravity-mobile/releases/latest) 下载对应平台压缩包及 `checksums.txt`：
+   从 [Releases (`v1.3.0-hub.5`)](https://github.com/tuzkil/antigravity-mobile/releases/latest) 下载对应平台压缩包及 `checksums.txt`：
    ```bash
    shasum -a 256 -c checksums.txt   # macOS（Linux 使用 sha256sum -c checksums.txt）
    ```
 2. **先下载脚本人工检查内容，再本地执行**：
    ```bash
-   curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh
+   curl -fsSLO https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh
    less install.sh && bash install.sh
    ```
 3. **从源码自行编译（需 Go 1.26+）**：
@@ -346,12 +346,12 @@ mgy help             # 查看完整命令与启动参数
 
 ```bash
 # macOS / Linux / Git Bash（GitHub 官方固定版本标签）
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.sh | bash
 ```
 
 ```powershell
 # Windows PowerShell（GitHub 官方固定版本标签）
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.ps1 | iex
 ```
 *(支持 `--keep-config` 保留配置或 `--keep-cf` 保留 Cloudflare 引擎)*
 </details>

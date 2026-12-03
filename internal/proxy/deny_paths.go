@@ -195,7 +195,46 @@ func IsPathDenied(denyPaths []string, candidate string) bool {
 			if dn == "" {
 				continue
 			}
-			if cand == dn || strings.HasPrefix(cand, dn+"/") {
+			if dn == "/" || cand == dn || strings.HasPrefix(cand, dn+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsPathOrDescendantDenied reports whether candidate itself is denied OR any deny_paths
+// rule sits inside candidate (e.g. candidate is "." / repo root / parent dir containing a denied subdir).
+func IsPathOrDescendantDenied(denyPaths []string, candidate string) bool {
+	if len(denyPaths) == 0 || strings.TrimSpace(candidate) == "" {
+		return false
+	}
+	if IsPathDenied(denyPaths, candidate) {
+		return true
+	}
+	candidates := []string{normalizeDenyPath(candidate)}
+	fsPath := strings.TrimSpace(candidate)
+	if strings.HasPrefix(strings.ToLower(fsPath), "file://") {
+		fsPath = uriToFilePath(fsPath)
+	}
+	if resolved, err := filepath.EvalSymlinks(fsPath); err == nil && resolved != "" {
+		if rn := normalizeDenyPath(resolved); rn != "" && rn != candidates[0] {
+			candidates = append(candidates, rn)
+		}
+	} else if prefixResolved := evalSymlinksExistingPrefix(fsPath); prefixResolved != "" && prefixResolved != fsPath {
+		if rn := normalizeDenyPath(prefixResolved); rn != "" && rn != candidates[0] {
+			candidates = append(candidates, rn)
+		}
+	}
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		for _, dn := range denyPaths {
+			if dn == "" {
+				continue
+			}
+			if cand == "/" || dn == cand || strings.HasPrefix(dn, cand+"/") {
 				return true
 			}
 		}
@@ -206,4 +245,9 @@ func IsPathDenied(denyPaths []string, candidate string) bool {
 // IsPathDeniedInContext checks whether candidate is blocked by deny_paths attached to ctx.
 func IsPathDeniedInContext(ctx context.Context, candidate string) bool {
 	return IsPathDenied(DenyPathsFromContext(ctx), candidate)
+}
+
+// IsPathOrDescendantDeniedInContext checks whether candidate or any descendant is blocked by deny_paths attached to ctx.
+func IsPathOrDescendantDeniedInContext(ctx context.Context, candidate string) bool {
+	return IsPathOrDescendantDenied(DenyPathsFromContext(ctx), candidate)
 }

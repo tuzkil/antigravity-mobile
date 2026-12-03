@@ -69,6 +69,7 @@ type TrajectoryCache struct {
 
 	cascadeModels          map[string]string
 	cascadePlanExecute     map[string]bool
+	cascadePlanExecEnabled map[string]bool
 	cascadePlanExecCleared map[string]bool
 	cascadeModelsMu        sync.RWMutex
 

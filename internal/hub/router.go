@@ -141,10 +141,10 @@ func NewHub(opts Options) (*Hub, error) {
 	}
 	tr := h.newHubTransport()
 	h.transport = tr
-	h.probeClient = &http.Client{Transport: tr, Timeout: probeTimeout + 200*time.Millisecond}
-	h.listClient = &http.Client{Transport: tr, Timeout: listTimeout + 300*time.Millisecond}
-	h.rpcClient = &http.Client{Transport: tr, Timeout: 30 * time.Second}
-	h.streamClient = &http.Client{Transport: tr, Timeout: 0}
+	h.probeClient = &http.Client{Transport: tr, Timeout: probeTimeout + 200*time.Millisecond, CheckRedirect: strictNoCrossOriginRedirect}
+	h.listClient = &http.Client{Transport: tr, Timeout: listTimeout + 300*time.Millisecond, CheckRedirect: strictNoCrossOriginRedirect}
+	h.rpcClient = &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: noAutoRedirect}
+	h.streamClient = &http.Client{Transport: tr, Timeout: 0, CheckRedirect: noAutoRedirect}
 	h.ext = newHubExtensions(h, opts.DataDir)
 
 	// Register CLI-supplied static nodes (idempotent upsert).
@@ -343,6 +343,9 @@ func (h *Hub) probeNodeAndRefresh(node NodeConfig) {
 	h.nodeStates[node.ID] = st
 	h.stateMu.Unlock()
 	if st.Online {
+		if node.Token != "" {
+			h.store.ClearEnrollReceiptForToken(node.Token)
+		}
 		h.ensureRemoteEventWatcher(node)
 	}
 	h.BumpEvents()
@@ -386,6 +389,45 @@ func (h *Hub) ValidateHubAuthToken(token string) (string, bool) {
 		return "hub-node:" + node.ID, true
 	}
 	return "", false
+}
+
+func (h *Hub) isCascadeOwnerActive(ownerID string) bool {
+	if ownerID == "" {
+		return false
+	}
+	if ownerID == LocalNodeID {
+		return !h.opts.Headless
+	}
+	n, ok := h.store.GetNode(ownerID)
+	return ok && n.Enabled
+}
+
+// indexCascadeIfUnownedOrSame records cascadeId -> nodeID only if cascadeId is unowned,
+// already owned by nodeID, or its previous owner is no longer active.
+func (h *Hub) indexCascadeIfUnownedOrSame(cascadeID, nodeID string) bool {
+	cid := strings.TrimSpace(cascadeID)
+	nid := strings.TrimSpace(nodeID)
+	if cid == "" || nid == "" {
+		return false
+	}
+	h.indexMu.RLock()
+	prev, exists := h.cascadeIndex[cid]
+	h.indexMu.RUnlock()
+	if exists && !strings.EqualFold(prev, nid) && h.isCascadeOwnerActive(prev) {
+		return false
+	}
+	h.indexMu.Lock()
+	cur, curExists := h.cascadeIndex[cid]
+	if curExists && !strings.EqualFold(cur, nid) && (!exists || cur != prev) {
+		h.indexMu.Unlock()
+		return false
+	}
+	h.cascadeIndex[cid] = nid
+	h.indexMu.Unlock()
+	if h.ext != nil {
+		h.ext.markRoutesDirty()
+	}
+	return true
 }
 
 // indexCascade records cascadeId -> nodeID.
@@ -512,6 +554,30 @@ func (h *Hub) indexTask(key, nodeID string) {
 	h.indexMu.Lock()
 	h.taskIndex[key] = nodeID
 	h.indexMu.Unlock()
+}
+
+// indexTaskIfUnownedOrSame records task/log key -> nodeID without overwriting an active owner.
+func (h *Hub) indexTaskIfUnownedOrSame(key, nodeID string) bool {
+	key = strings.TrimSpace(key)
+	nid := strings.TrimSpace(nodeID)
+	if key == "" || nid == "" {
+		return false
+	}
+	h.indexMu.RLock()
+	prev, exists := h.taskIndex[key]
+	h.indexMu.RUnlock()
+	if exists && !strings.EqualFold(prev, nid) && h.isCascadeOwnerActive(prev) {
+		return false
+	}
+	h.indexMu.Lock()
+	cur, curExists := h.taskIndex[key]
+	if curExists && !strings.EqualFold(cur, nid) && (!exists || cur != prev) {
+		h.indexMu.Unlock()
+		return false
+	}
+	h.taskIndex[key] = nid
+	h.indexMu.Unlock()
+	return true
 }
 
 func (h *Hub) lookupTaskNode(key string) (string, bool) {
@@ -1004,22 +1070,26 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "node id is required")
 			return
 		}
-		if !h.store.RemoveNode(id) {
+		canonID := id
+		if existing, ok := h.store.GetNode(id); ok {
+			canonID = existing.ID
+		}
+		if !h.store.RemoveNode(canonID) {
 			writeJSONError(w, http.StatusNotFound, "node not found")
 			return
 		}
 		if h.ext != nil {
-			h.ext.clearDeviceFocusForNode(id)
+			h.ext.clearDeviceFocusForNode(canonID)
 		}
 		if h.tunnels != nil {
-			h.tunnels.Disconnect(id)
+			h.tunnels.Disconnect(canonID)
 		}
-		h.stopRemoteEventWatcher(id)
+		h.stopRemoteEventWatcher(canonID)
 		h.stateMu.Lock()
-		delete(h.nodeStates, id)
+		delete(h.nodeStates, canonID)
 		h.stateMu.Unlock()
 		h.BumpEvents()
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "removed": id})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "removed": canonID})
 		return
 
 	default:
@@ -1095,70 +1165,17 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	transport := strings.TrimSpace(req.Transport)
-	if transport != TransportTunnel && !isDirectLANOrLoopback(r) {
+	isDirectLAN := isDirectLANOrLoopback(r)
+	if transport != TransportTunnel && !isDirectLAN {
 		writeJSONError(w, http.StatusForbidden, "forbidden: hub node registration is restricted to direct LAN callers")
 		return
 	}
-	var (
-		joinRes      JoinAuthResult
-		authedByTok  bool
-		authedNode   NodeConfig
-		isProxiedReq = auth.IsProxiedRequest(r)
-	)
-	if existing, ok := h.store.ValidateNodeToken(req.NodeToken); ok {
-		reqID := SanitizeNodeID(req.NodeID)
-		if reqID == "" || strings.EqualFold(reqID, existing.ID) {
-			authedByTok = true
-			authedNode = existing
-		}
-	}
-	if !authedByTok {
-		var ok bool
-		joinRes, ok = h.store.AuthorizeJoinRequest(req.Secret, req.JoinCode, req.EnrollToken, req.NodeID, isProxiedReq)
-		if !ok {
-			throttled := h.ext != nil && h.ext.recordRegAuthFailure(rateKey)
-			slog.Warn("[Hub] Rejected unauthorized node registration attempt", "ip", clientIP, "name", req.Name)
-			if throttled {
-				w.Header().Set("Retry-After", "300")
-				writeJSONError(w, http.StatusTooManyRequests, "too many failed registration attempts")
-				return
-			}
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized: invalid hub secret, enroll token, or join code")
-			return
-		}
-	}
-	if h.ext != nil {
-		h.ext.clearRegAuthFailure(rateKey)
-	}
 
-	nodeID := SanitizeNodeID(req.NodeID)
-	if authedByTok {
-		nodeID = authedNode.ID
-	} else if joinRes.Ticket != nil && joinRes.Ticket.NodeID != "" {
-		nodeID = joinRes.Ticket.NodeID
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" && joinRes.Ticket != nil && joinRes.Ticket.NodeName != "" {
-		name = joinRes.Ticket.NodeName
-	}
-	if name == "" && authedByTok && authedNode.Name != "" {
-		name = authedNode.Name
-	}
-	if name == "" {
-		name = nodeID
-	}
-	if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
-		nodeID = SanitizeNodeID(name)
-	}
-	if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
-		nodeID = "node-" + randomHex(4)
-	}
-
-	baseURL := NormalizeBaseURL(req.BaseURL)
-	if transport == TransportTunnel {
-		baseURL = TunnelBaseURL(nodeID)
-	} else {
-		if baseURL == "" {
+	// Pre-validate LAN baseURL before consuming any single-use enrollment ticket.
+	lanBaseURL := ""
+	if transport != TransportTunnel {
+		lanBaseURL = NormalizeBaseURL(req.BaseURL)
+		if lanBaseURL == "" {
 			if req.Port <= 0 || req.Port > 65535 {
 				writeJSONError(w, http.StatusBadRequest, "base_url or valid port is required")
 				return
@@ -1170,50 +1187,142 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 			if host == "::1" {
 				host = "127.0.0.1"
 			}
-			baseURL = fmt.Sprintf("http://%s:%d", host, req.Port)
+			lanBaseURL = fmt.Sprintf("http://%s:%d", host, req.Port)
 		}
-		if err := validateLANTargetURL(baseURL); err != nil {
+		if err := validateLANTargetURL(lanBaseURL); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
 
-	canonID, token, credStatus, credErr := h.prepareRegisteredNodeCredentials(nodeID, req.NodeToken, transport)
-	if credErr != nil {
-		writeJSONError(w, credStatus, credErr.Error())
-		return
-	}
-	nodeID = canonID
-	if transport == TransportTunnel {
-		baseURL = TunnelBaseURL(nodeID)
-	}
+	var cfg NodeConfig
+	if explicitEnroll := ExtractExplicitEnrollToken(req.EnrollToken, req.Secret, req.JoinCode); explicitEnroll != "" {
+		var (
+			status    int
+			errMsg    string
+			throttled bool
+		)
+		cfg, status, errMsg, throttled = h.authenticateExplicitEnroll(explicitEnrollParams{
+			EnrollToken: explicitEnroll,
+			ReqNodeID:   req.NodeID,
+			ReqName:     req.Name,
+			ReqOS:       req.OS,
+			ReqVersion:  req.Version,
+			ReqToken:    req.NodeToken,
+			Transport:   transport,
+			BaseURL:     lanBaseURL,
+			ClientIP:    clientIP,
+			RecordFailure: func() bool {
+				slog.Warn("[Hub] Rejected unauthorized enroll registration attempt", "ip", clientIP, "name", req.Name)
+				return h.ext != nil && h.ext.recordRegAuthFailure(rateKey)
+			},
+			ClearFailure: func() {
+				if h.ext != nil {
+					h.ext.clearRegAuthFailure(rateKey)
+				}
+			},
+		})
+		if status != 0 {
+			if throttled {
+				w.Header().Set("Retry-After", "300")
+			}
+			writeJSONError(w, status, errMsg)
+			return
+		}
+	} else {
+		var (
+			joinRes     JoinAuthResult
+			authedByTok bool
+			authedNode  NodeConfig
+		)
+		if existing, ok := h.store.ValidateNodeToken(req.NodeToken); ok {
+			reqID := SanitizeNodeID(req.NodeID)
+			if reqID == "" || strings.EqualFold(reqID, existing.ID) {
+				authedByTok = true
+				authedNode = existing
+			}
+		}
+		if !authedByTok {
+			var ok bool
+			joinRes, ok = h.store.AuthorizeJoinRequest(req.Secret, req.JoinCode, "", req.NodeID, isDirectLAN)
+			if !ok {
+				throttled := h.ext != nil && h.ext.recordRegAuthFailure(rateKey)
+				slog.Warn("[Hub] Rejected unauthorized node registration attempt", "ip", clientIP, "name", req.Name)
+				if throttled {
+					w.Header().Set("Retry-After", "300")
+					writeJSONError(w, http.StatusTooManyRequests, "too many failed registration attempts")
+					return
+				}
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized: invalid hub secret, enroll token, or join code")
+				return
+			}
+		}
+		if h.ext != nil {
+			h.ext.clearRegAuthFailure(rateKey)
+		}
 
-	var preExisting *NodeConfig
-	if ex, ok := h.findNodeByID(nodeID); ok {
-		cp := ex
-		preExisting = &cp
-	} else if authedByTok {
-		cp := authedNode
-		preExisting = &cp
-	}
-	readOnly, denyPaths := MergeNodePolicy(preExisting, joinRes.Ticket)
+		nodeID := SanitizeNodeID(req.NodeID)
+		if authedByTok {
+			nodeID = authedNode.ID
+		} else if joinRes.Ticket != nil && joinRes.Ticket.NodeID != "" {
+			nodeID = joinRes.Ticket.NodeID
+		}
+		name := strings.TrimSpace(req.Name)
+		if name == "" && joinRes.Ticket != nil && joinRes.Ticket.NodeName != "" {
+			name = joinRes.Ticket.NodeName
+		}
+		if name == "" && authedByTok && authedNode.Name != "" {
+			name = authedNode.Name
+		}
+		if name == "" {
+			name = nodeID
+		}
+		if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
+			nodeID = SanitizeNodeID(name)
+		}
+		if nodeID == "" || strings.EqualFold(nodeID, LocalNodeID) {
+			nodeID = "node-" + randomHex(4)
+		}
 
-	cfg, err := h.store.UpsertNode(NodeConfig{
-		ID:        nodeID,
-		Name:      name,
-		BaseURL:   baseURL,
-		Token:     token,
-		OS:        strings.TrimSpace(req.OS),
-		Version:   strings.TrimSpace(req.Version),
-		Transport: transport,
-		ReadOnly:  readOnly,
-		DenyPaths: denyPaths,
-		Static:    false,
-		Enabled:   true,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		canonID, token, credStatus, credErr := h.prepareRegisteredNodeCredentials(nodeID, req.NodeToken, transport)
+		if credErr != nil {
+			writeJSONError(w, credStatus, credErr.Error())
+			return
+		}
+		nodeID = canonID
+		baseURL := lanBaseURL
+		if transport == TransportTunnel {
+			baseURL = TunnelBaseURL(nodeID)
+		}
+
+		var preExisting *NodeConfig
+		if ex, ok := h.findNodeByID(nodeID); ok {
+			cp := ex
+			preExisting = &cp
+		} else if authedByTok {
+			cp := authedNode
+			preExisting = &cp
+		}
+		readOnly, denyPaths := MergeNodePolicy(preExisting, joinRes.Ticket)
+
+		var err error
+		cfg, err = h.store.UpsertNode(NodeConfig{
+			ID:        nodeID,
+			Name:      name,
+			BaseURL:   baseURL,
+			Token:     token,
+			OS:        strings.TrimSpace(req.OS),
+			Version:   strings.TrimSpace(req.Version),
+			Transport: transport,
+			ReadOnly:  readOnly,
+			DenyPaths: denyPaths,
+			Static:    false,
+			Enabled:   true,
+		})
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	slog.Info("[Hub] Registered node", "node_id", cfg.ID, "name", cfg.Name, "transport", cfg.Transport, "url", cfg.BaseURL)
@@ -1880,7 +1989,8 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 	} else {
 		// Unscoped gateway endpoint (e.g. /gateway/models, /connect-websocket without cascadeId):
 		// route locally when local LS is healthy, else fall back to default remote/policy node (critical for headless Hub!).
-		remoteNode, useRemote = h.pickTargetForAction(!isReadOnlyHubRPC(r.URL.Path))
+		isMutatingFallback := (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !isReadOnlyHubRPC(r.URL.Path)) || isMutatingWebSocketPath(r.URL.Path)
+		remoteNode, useRemote = h.pickTargetForAction(isMutatingFallback)
 		if useRemote {
 			resolvedNodeID = remoteNode.ID
 		} else {
@@ -1889,7 +1999,7 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 	}
 
 	if useRemote {
-		isWrite := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !isReadOnlyHubRPC(r.URL.Path)
+		isWrite := (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !isReadOnlyHubRPC(r.URL.Path)) || isMutatingWebSocketPath(r.URL.Path)
 		candidatePaths := extractCascadeCandidatePaths(r.URL.Query(), rawMap)
 		if err := h.checkNodePolicy(remoteNode, isWrite, candidatePaths...); err != nil {
 			writeJSONError(w, http.StatusForbidden, err.Error())
@@ -1913,14 +2023,21 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 
 	if !useRemote {
 		if !isWebSocketUpgrade(r) {
-			if localInspect := h.buildCascadeResponseInspector(r, LocalNodeID, r.URL.Path, cascadeID, false); localInspect != nil {
+			localHooks := h.buildCascadeResponseHooks(r, LocalNodeID, r.URL.Path, cascadeID, false)
+			if localHooks.inspectBody != nil {
 				rec := httptest.NewRecorder()
 				local.ServeHTTP(rec, cloneLocalRequest(r, bodyBytes))
-				localInspect(rec.Code, rec.Body.Bytes())
+				localHooks.inspectBody(rec.Code, rec.Body.Bytes())
 				copyResponseHeaders(w.Header(), rec.Header(), true)
 				w.Header().Set("Content-Length", strconv.Itoa(rec.Body.Len()))
 				w.WriteHeader(rec.Code)
 				_, _ = w.Write(rec.Body.Bytes())
+				return
+			}
+			if localHooks.onStatus != nil {
+				sw := &statusHookResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+				local.ServeHTTP(sw, cloneLocalRequest(r, bodyBytes))
+				localHooks.onStatus(sw.statusCode)
 				return
 			}
 		}
@@ -1950,9 +2067,10 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// Inspect responses for creation/fork/btw/delete/dismiss so cascadeIndex, alerts & events stay up to date.
-	inspect := h.buildCascadeResponseInspector(r, remoteNode.ID, r.URL.Path, cascadeID, true)
-	h.forwardHTTPToNode(w, r, remoteNode, "", overrideQuery, bodyBytes, inspect)
+	// Inspect responses for creation/fork/btw/delete/dismiss so cascadeIndex, alerts & events stay up to date
+	// without ever buffering streaming endpoints or status-only hooks.
+	hooks := h.buildCascadeResponseHooks(r, remoteNode.ID, r.URL.Path, cascadeID, true)
+	h.forwardHTTPToNodeCore(w, r, remoteNode, "", overrideQuery, bodyBytes, hooks.onStatus, hooks.inspectBody)
 }
 
 func (h *Hub) refreshCascadeIndexQuick(ctx context.Context) {
@@ -2023,8 +2141,12 @@ func (h *Hub) refreshCascadeIndexQuick(ctx context.Context) {
 	}
 }
 
+func isMutatingWebSocketPath(path string) bool {
+	return path == "/voice/ws" || strings.HasPrefix(path, "/voice/") || strings.HasPrefix(path, "/gateway/voice/")
+}
+
 func isReadOnlyHubRPC(path string) bool {
-	if isExtensionReadOnlyRPC(path) {
+	if isExtensionReadOnlyRPC(path) || isReadOnlyConnectRPCPath(path) {
 		return true
 	}
 	for _, suffix := range []string{

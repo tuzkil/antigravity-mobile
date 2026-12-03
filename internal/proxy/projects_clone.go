@@ -87,15 +87,18 @@ type CloneJobStatusResponse struct {
 }
 
 type cloneRepoJob struct {
-	mu           sync.RWMutex
-	id           string
-	repoSlug     string
-	cloneURL     string
-	parentDir    string
-	folderName   string
-	targetDir    string
-	preExisted   bool
-	startSession bool
+	mu             sync.RWMutex
+	id             string
+	targetKey      string
+	repoSlug       string
+	cloneURL       string
+	parentDir      string
+	folderName     string
+	targetDir      string
+	finalTargetDir string
+	stageDir       string
+	preExisted     bool
+	startSession   bool
 
 	status        string
 	phase         string
@@ -132,7 +135,7 @@ func (j *cloneRepoJob) snapshot(asyncFlag bool) CloneJobStatusResponse {
 		Phase:         j.phase,
 		Progress:      j.progress,
 		Message:       j.message,
-		TargetPath:    j.targetDir,
+		TargetPath:    firstNonEmpty(j.finalTargetDir, j.targetDir),
 		FolderURI:     j.folderURI,
 		Path:          j.path,
 		Project:       projCopy,
@@ -576,6 +579,7 @@ func (p *Proxy) HandleListLocalDirs(w http.ResponseWriter, r *http.Request) {
 // HandleCreateLocalDir handles POST /gateway/fs/mkdir.
 // Creates a new local directory inside AllowedWorkspaceRoots().
 func (p *Proxy) HandleCreateLocalDir(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -622,6 +626,10 @@ func (p *Proxy) HandleCreateLocalDir(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, status, err.Error())
 			return
 		}
+		if IsPathDeniedInContext(r.Context(), validParent) {
+			writeRPCError(w, http.StatusForbidden, "path access denied by node policy")
+			return
+		}
 		joined := filepath.Join(validParent, dirName)
 		validTarget, err := validateWorkspaceDir(joined, false)
 		if err != nil {
@@ -629,6 +637,11 @@ func (p *Proxy) HandleCreateLocalDir(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target = validTarget
+	}
+
+	if IsPathDeniedInContext(r.Context(), target) {
+		writeRPCError(w, http.StatusForbidden, "path access denied by node policy")
+		return
 	}
 
 	alreadyExists := false
@@ -695,6 +708,7 @@ func detectOriginGitHubSlug(ctx context.Context, dir string) string {
 // and automatically registers the cloned folder into Antigravity's official project list.
 // When `async: true`, returns a trackable `jobId` immediately to avoid short HTTP / Relay timeouts.
 func (p *Proxy) HandleCloneGitHubRepo(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -755,8 +769,42 @@ func (p *Proxy) HandleCloneGitHubRepo(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, http.StatusForbidden, tErr.Error())
 		return
 	}
+	if IsPathDeniedInContext(r.Context(), validParent) || IsPathOrDescendantDeniedInContext(r.Context(), validTarget) {
+		writeRPCError(w, http.StatusForbidden, "path access denied by node policy")
+		return
+	}
 
-	// Pre-flight check on target directory
+	jobID := "clone_" + strings.ReplaceAll(newUUIDv4(), "-", "")[:16]
+	targetKey := normalizeDenyPath(validTarget)
+	p.cloneJobsMu.Lock()
+	if p.activeCloneTargets == nil {
+		p.activeCloneTargets = make(map[string]string)
+	}
+	if existingJobID, busy := p.activeCloneTargets[targetKey]; busy {
+		p.cloneJobsMu.Unlock()
+		writeJSONStatus(w, http.StatusConflict, CloneJobStatusResponse{
+			OK:           false,
+			JobID:        existingJobID,
+			RepoSlug:     slug,
+			Status:       "failed",
+			Code:         "clone_in_progress",
+			ExistingPath: validTarget,
+			TargetPath:   validTarget,
+			Error:        "目标目录正在克隆中，请稍候或更换文件夹名。",
+		})
+		return
+	}
+	p.activeCloneTargets[targetKey] = jobID
+	p.cloneJobsMu.Unlock()
+
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			p.releaseCloneTarget(targetKey, jobID)
+		}
+	}()
+
+	// Pre-flight check on target directory (serialized per targetKey).
 	preExisted := false
 	if fi, statErr := os.Stat(validTarget); statErr == nil {
 		if !fi.IsDir() {
@@ -829,24 +877,33 @@ func (p *Proxy) HandleCloneGitHubRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	jobID := "clone_" + strings.ReplaceAll(newUUIDv4(), "-", "")[:16]
+	stageDir := ""
+	cloneWorkDir := validTarget
+	if !preExisted {
+		stageDir = filepath.Join(validParent, ".mgy-clone-"+jobID)
+		cloneWorkDir = stageDir
+	}
+
 	jobCtx, cancel := context.WithTimeout(context.Background(), cloneJobTimeout)
 	job := &cloneRepoJob{
-		id:           jobID,
-		repoSlug:     slug,
-		cloneURL:     cloneURL,
-		parentDir:    validParent,
-		folderName:   folderName,
-		targetDir:    validTarget,
-		preExisted:   preExisted,
-		startSession: req.StartSession && !req.Async,
-		status:       "cloning",
-		phase:        "cloning",
-		progress:     5,
-		message:      "正在连接 GitHub 并准备克隆…",
-		createdAt:    time.Now(),
-		cancel:       cancel,
-		done:         make(chan struct{}),
+		id:             jobID,
+		targetKey:      targetKey,
+		repoSlug:       slug,
+		cloneURL:       cloneURL,
+		parentDir:      validParent,
+		folderName:     folderName,
+		targetDir:      cloneWorkDir,
+		finalTargetDir: validTarget,
+		stageDir:       stageDir,
+		preExisted:     preExisted,
+		startSession:   req.StartSession && !req.Async,
+		status:         "cloning",
+		phase:          "cloning",
+		progress:       5,
+		message:        "正在连接 GitHub 并准备克隆…",
+		createdAt:      time.Now(),
+		cancel:         cancel,
+		done:           make(chan struct{}),
 	}
 
 	p.cloneJobsMu.Lock()
@@ -855,6 +912,7 @@ func (p *Proxy) HandleCloneGitHubRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	p.pruneExpiredCloneJobsLocked(time.Now())
 	p.cloneJobs[jobID] = job
+	handedOff = true
 	p.cloneJobsMu.Unlock()
 
 	go p.executeCloneJob(jobCtx, job, repoName)
@@ -943,13 +1001,26 @@ var localGitCloneRunner = func(ctx context.Context, p *Proxy, job *cloneRepoJob)
 	return p.runLocalGitClone(ctx, job)
 }
 
+func (p *Proxy) releaseCloneTarget(targetKey, jobID string) {
+	if targetKey == "" {
+		return
+	}
+	p.cloneJobsMu.Lock()
+	if p.activeCloneTargets != nil && p.activeCloneTargets[targetKey] == jobID {
+		delete(p.activeCloneTargets, targetKey)
+	}
+	p.cloneJobsMu.Unlock()
+}
+
 func (p *Proxy) executeCloneJob(ctx context.Context, job *cloneRepoJob, repoName string) {
 	defer close(job.done)
 	defer job.cancel()
+	defer p.releaseCloneTarget(job.targetKey, job.id)
 
 	cleanupPartial := func() {
-		if !job.preExisted && job.targetDir != "" {
-			_ = os.RemoveAll(job.targetDir)
+		// Only ever delete this job's private staging directory; never os.RemoveAll finalTargetDir.
+		if job.stageDir != "" {
+			_ = os.RemoveAll(job.stageDir)
 		}
 	}
 
@@ -958,7 +1029,9 @@ func (p *Proxy) executeCloneJob(ctx context.Context, job *cloneRepoJob, repoName
 		return
 	}
 
-	clonedPath := job.targetDir
+	finalTarget := firstNonEmpty(job.finalTargetDir, job.targetDir)
+	clonedPath := finalTarget
+	usedUpstreamRPC := false
 	gitErr, gitStderr := localGitCloneRunner(ctx, p, job)
 
 	if ctx.Err() != nil {
@@ -978,6 +1051,7 @@ func (p *Proxy) executeCloneJob(ctx context.Context, job *cloneRepoJob, repoName
 		canFallbackRPC := port > 0 && job.folderName == repoName && shouldFallbackToUpstreamClone(gitErr, gitStderr)
 		if canFallbackRPC {
 			cleanupPartial()
+			usedUpstreamRPC = true
 			job.updateProgress("cloning", 15, "本地 Git 无法拉取，正在尝试通过 Antigravity 凭据克隆…")
 			body, status, rpcErr := p.callUpstreamRPCLong(ctx, "CloneGitHubRepo", map[string]interface{}{
 				"repoSlug":     job.repoSlug,
@@ -1018,6 +1092,20 @@ func (p *Proxy) executeCloneJob(ctx context.Context, job *cloneRepoJob, repoName
 			job.markFailed(formatFriendlyCloneError(gitErr, gitStderr, ""))
 			return
 		}
+	}
+
+	if !usedUpstreamRPC && job.stageDir != "" {
+		if _, err := os.Stat(finalTarget); err == nil {
+			cleanupPartial()
+			job.markFailed(fmt.Sprintf("目标目录已被占用: %s", finalTarget))
+			return
+		}
+		if err := os.Rename(job.stageDir, finalTarget); err != nil {
+			cleanupPartial()
+			job.markFailed(fmt.Sprintf("无法移动克隆结果至目标目录 %s: %v", finalTarget, err))
+			return
+		}
+		clonedPath = finalTarget
 	}
 
 	validCloned, vErr := validateWorkspaceDir(clonedPath, true)

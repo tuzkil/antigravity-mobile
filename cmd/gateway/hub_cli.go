@@ -845,13 +845,32 @@ func runHubEnrollCmd(args []string) {
 	}
 	idArg := ""
 	if out.NodeID != "" {
-		idArg = fmt.Sprintf(" -id %q", out.NodeID)
+		idArg = " -id " + posixShellQuote(out.NodeID)
 	}
 	nameArg := ""
 	if out.NodeName != "" {
-		nameArg = fmt.Sprintf(" -name %q", out.NodeName)
+		nameArg = " -name " + posixShellQuote(out.NodeName)
 	}
-	fmt.Printf("Join Command:          mgy node -hub https://<your-hub-domain> -enroll %s%s%s -no-discovery\n", out.Token, idArg, nameArg)
+	fmt.Printf("Join Command:          mgy node -hub https://<your-hub-domain> -enroll %s%s%s -no-discovery\n", posixShellQuote(out.Token), idArg, nameArg)
+}
+
+func posixShellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '@') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func runHubRevokeLegacyCmd(args []string) {
@@ -895,6 +914,6 @@ func runHubRevokeLegacyCmd(args []string) {
 		out.Count, strings.Join(out.RevokedIDs, ", "))
 	fmt.Println(i18n.T("请为每台工作站签发一次性入网令牌重新接入：", "Re-enroll each workstation with a one-time enrollment token:"))
 	for _, id := range out.RevokedIDs {
-		fmt.Printf("  mgy hub enroll -id %s\n", id)
+		fmt.Printf("  mgy hub enroll -id %s\n", posixShellQuote(id))
 	}
 }

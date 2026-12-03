@@ -381,3 +381,85 @@ func TestHandleCloneGitHubRepo_FallbackToUpstreamRPCAndCancel(t *testing.T) {
 		t.Fatalf("expected cancelled partial dir %s to be cleaned up", slowTarget)
 	}
 }
+
+func TestHandleCloneGitHubRepo_ConcurrentTargetRejectedAndPreservesFirstClone(t *testing.T) {
+	home := setupCloneTestEnv(t)
+	destParent := filepath.Join(home, "ConcurrentTest")
+	if err := os.MkdirAll(destParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	p := setupMockUpstreamProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/ResolveFolder"):
+			_, _ = w.Write([]byte(`{"resourceType":"FOLDER_TYPE_GIT_FOLDER"}`))
+		case strings.HasSuffix(r.URL.Path, "/GetRepoInfos"):
+			_, _ = w.Write([]byte(`{"repos":[{"branches":[{"name":"main","isCurrentBranch":true}]}]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	origRunner := localGitCloneRunner
+	t.Cleanup(func() { localGitCloneRunner = origRunner })
+	localGitCloneRunner = func(ctx context.Context, _ *Proxy, job *cloneRepoJob) (error, string) {
+		_ = os.MkdirAll(filepath.Join(job.targetDir, ".git"), 0o755)
+		_ = os.WriteFile(filepath.Join(job.targetDir, "README.md"), []byte("first clone intact\n"), 0o644)
+		close(started)
+		<-release
+		return nil, ""
+	}
+
+	reqBody, _ := json.Marshal(map[string]interface{}{
+		"repoSlug":   "acme/shared-target",
+		"parentDir":  destParent,
+		"folderName": "shared-target",
+		"async":      true,
+	})
+
+	// 1. Start first async clone and wait until it is actively cloning in its staging dir.
+	rec1 := httptest.NewRecorder()
+	p.ServeHTTP(rec1, httptest.NewRequest(http.MethodPost, "/gateway/projects/clone", bytes.NewReader(reqBody)))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first clone expected 200, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+	var resp1 CloneJobStatusResponse
+	_ = json.Unmarshal(rec1.Body.Bytes(), &resp1)
+	<-started
+
+	// 2. Concurrent second clone to the same target MUST get 409 clone_in_progress.
+	rec2 := httptest.NewRecorder()
+	p.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/gateway/projects/clone", bytes.NewReader(reqBody)))
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("second concurrent clone expected 409, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var resp2 CloneJobStatusResponse
+	_ = json.Unmarshal(rec2.Body.Bytes(), &resp2)
+	if resp2.Code != "clone_in_progress" || resp2.JobID != resp1.JobID {
+		t.Fatalf("expected clone_in_progress referencing %s, got %+v", resp1.JobID, resp2)
+	}
+
+	// 3. Release first clone -> must finish cleanly and atomically place files at final target.
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	var finalResp CloneJobStatusResponse
+	for time.Now().Before(deadline) {
+		stRec := httptest.NewRecorder()
+		p.ServeHTTP(stRec, httptest.NewRequest(http.MethodGet, "/gateway/projects/clone/status?jobId="+resp1.JobID, nil))
+		_ = json.Unmarshal(stRec.Body.Bytes(), &finalResp)
+		if finalResp.Status == "done" || finalResp.Status == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if finalResp.Status != "done" {
+		t.Fatalf("expected first clone to finish done, got %+v", finalResp)
+	}
+	finalFile := filepath.Join(destParent, "shared-target", "README.md")
+	b, err := os.ReadFile(finalFile)
+	if err != nil || !strings.Contains(string(b), "first clone intact") {
+		t.Fatalf("expected final cloned file intact at %s, err=%v content=%q", finalFile, err, string(b))
+	}
+}

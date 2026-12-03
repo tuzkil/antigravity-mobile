@@ -710,6 +710,29 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, http.StatusBadRequest, i18n.T4For(uiLang, "分支名不合法", "分支名稱無效", "Invalid branch name", "ブランチ名が無効です"))
 			return
 		}
+		if denyPaths := DenyPathsFromContext(ctx); len(denyPaths) > 0 && !req.Create {
+			targetRef := branch
+			if _, revErr := runGit(ctx, repoRoot, gitStatusTimeout, "rev-parse", "--verify", "--quiet", branch+"^{commit}"); revErr != nil {
+				if _, remErr := runGit(ctx, repoRoot, gitStatusTimeout, "rev-parse", "--verify", "--quiet", "origin/"+branch+"^{commit}"); remErr == nil {
+					targetRef = "origin/" + branch
+				}
+			}
+			diffRaw, diffErr := runGit(ctx, repoRoot, gitStatusTimeout, "diff", "--name-only", "-z", "HEAD", targetRef)
+			if diffErr != nil {
+				writeRPCError(w, http.StatusBadRequest, diffErr.Error())
+				return
+			}
+			for _, part := range strings.Split(diffRaw, "\x00") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				if isGitRelPathDenied(denyPaths, repoRoot, part) {
+					writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
+					return
+				}
+			}
+		}
 		args := []string{"-C", repoRoot, "checkout"}
 		if req.Create {
 			args = append(args, "-b", branch)
@@ -740,7 +763,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 		}
 		if denyPaths := DenyPathsFromContext(ctx); len(denyPaths) > 0 {
 			for _, pth := range targets {
-				if isGitRelPathDenied(denyPaths, repoRoot, pth) {
+				if isGitRelPathOrDescendantDenied(denyPaths, repoRoot, pth) {
 					writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
 					return
 				}

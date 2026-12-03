@@ -529,10 +529,43 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 	secret := strings.TrimSpace(r.Header.Get(HeaderHubSecret))
 	joinCode := strings.TrimSpace(r.Header.Get(HeaderHubJoinCode))
 	enrollToken := strings.TrimSpace(r.Header.Get(HeaderHubEnrollToken))
-	isProxied := auth.IsProxiedRequest(r)
+	isDirectLAN := isDirectLANOrLoopback(r)
 
 	var cfg NodeConfig
-	if node, ok := h.store.ValidateNodeToken(token); ok {
+	if explicitEnroll := ExtractExplicitEnrollToken(enrollToken, secret, joinCode); explicitEnroll != "" {
+		var (
+			status    int
+			errMsg    string
+			throttled bool
+		)
+		cfg, status, errMsg, throttled = h.authenticateExplicitEnroll(explicitEnrollParams{
+			EnrollToken:  explicitEnroll,
+			ReqNodeID:    reqNodeID,
+			ReqName:      reqName,
+			ReqOS:        reqOS,
+			ReqVersion:   reqVersion,
+			ReqToken:     token,
+			Transport:    TransportTunnel,
+			IsTunnelDial: true,
+			ClientIP:     clientIP,
+			RecordFailure: func() bool {
+				slog.Warn("[HubTunnel] Rejected unauthorized enroll tunnel connection", "ip", clientIP, "node_id", reqNodeID)
+				return h.tunnels != nil && h.tunnels.recordAuthFailure(rateKey)
+			},
+			ClearFailure: func() {
+				if h.tunnels != nil {
+					h.tunnels.clearAuthFailure(rateKey)
+				}
+			},
+		})
+		if status != 0 {
+			if throttled {
+				w.Header().Set("Retry-After", "300")
+			}
+			writeJSONError(w, status, errMsg)
+			return
+		}
+	} else if node, ok := h.store.ValidateNodeToken(token); ok {
 		if reqNodeID != "" && !strings.EqualFold(reqNodeID, node.ID) {
 			if h.tunnels != nil {
 				h.tunnels.recordAuthFailure(rateKey)
@@ -582,7 +615,7 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 				cfg = updated
 			}
 		}
-	} else if joinRes, ok := h.store.AuthorizeJoinRequest(secret, joinCode, enrollToken, reqNodeID, isProxied); ok {
+	} else if joinRes, ok := h.store.AuthorizeJoinRequest(secret, joinCode, "", reqNodeID, isDirectLAN); ok {
 		nodeID := reqNodeID
 		if joinRes.Ticket != nil && joinRes.Ticket.NodeID != "" {
 			nodeID = joinRes.Ticket.NodeID
@@ -605,12 +638,17 @@ func (h *Hub) HandleTunnel(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusForbidden, "node is disabled")
 				return
 			}
+			if existing.PendingEnroll {
+				slog.Warn("[HubTunnel] Rejected tunnel connection for revoked node without node-pinned ticket", "ip", clientIP, "node_id", existing.ID)
+				writeJSONError(w, http.StatusForbidden, "node token revoked; re-enroll with a node-pinned ticket")
+				return
+			}
 			if existing.Token != "" {
 				slog.Warn("[HubTunnel] Rejected tunnel takeover attempt without matching node token", "ip", clientIP, "node_id", existing.ID)
 				writeJSONError(w, http.StatusConflict, "node_id already registered; matching node_token required")
 				return
 			}
-			// Pre-seeded policy entry in hub_nodes.json (Token == ""): allow first-time authenticated enrollment
+			// Pre-seeded policy entry in hub_nodes.json (Token == "" && !PendingEnroll): allow first-time authenticated enrollment
 			// while preserving its ReadOnly and DenyPaths policy.
 			nodeID = existing.ID
 			cp := existing
@@ -736,7 +774,7 @@ func newNodeAgentHTTPClient(insecureSkipVerify bool) *http.Client {
 	if insecureSkipVerify {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
-	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: strictNoCrossOriginRedirect}
 }
 
 // IsTunnelEnabled reports whether this NodeAgent uses an outbound reverse WSS/yamux tunnel.
@@ -811,6 +849,13 @@ func (a *NodeAgent) runTunnelLoop(ctx context.Context) {
 }
 
 func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string) error {
+	normHubURL := NormalizeHubHTTPURL(rawHubURL)
+	if normHubURL == "" {
+		return fmt.Errorf("empty hub url")
+	}
+	if a.pinnedHubURL != "" && normHubURL != a.pinnedHubURL {
+		return fmt.Errorf("refusing to send node credentials to unconfigured hub %s (pinned to %s)", normHubURL, a.pinnedHubURL)
+	}
 	wsURL := NormalizeHubTunnelURL(rawHubURL)
 	if wsURL == "" {
 		return fmt.Errorf("empty tunnel url")
@@ -818,9 +863,13 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 
 	a.mu.RLock()
 	creds := a.creds
-	token := a.nodeToken
+	hubMatchesCreds := creds.HubURL != "" && NormalizeHubHTTPURL(creds.HubURL) == normHubURL
+	token := ""
+	if hubMatchesCreds {
+		token = a.nodeToken
+	}
 	secret := strings.TrimSpace(a.opts.HubSecret)
-	if secret == "" {
+	if secret == "" && hubMatchesCreds {
 		secret = creds.HubSecret
 	}
 	enroll := strings.TrimSpace(a.enrollToken)
@@ -880,42 +929,59 @@ func (a *NodeAgent) connectAndServeTunnel(ctx context.Context, rawHubURL string)
 	defer wsConn.Close()
 
 	activeNodeID := creds.NodeID
-	// Persist Hub metadata & assigned token if returned in handshake headers.
+	// Persist Hub metadata & assigned token BEFORE clearing single-use enrollToken.
 	if resp != nil {
-		a.mu.Lock()
+		a.mu.RLock()
+		nextCreds := a.creds
 		changed := false
-		if normHTTP := NormalizeHubHTTPURL(rawHubURL); normHTTP != "" && a.hubURL != normHTTP {
-			a.hubURL = normHTTP
-			a.creds.HubURL = normHTTP
+		if normHubURL != "" && (a.hubURL != normHubURL || nextCreds.HubURL != normHubURL) {
+			nextCreds.HubURL = normHubURL
 			changed = true
+		}
+		assignedID := SanitizeNodeID(resp.Header.Get(HeaderHubNodeID))
+		if assignedID != "" && nextCreds.NodeID != assignedID {
+			nextCreds.NodeID = assignedID
+			changed = true
+		}
+		assignedTok := strings.TrimSpace(resp.Header.Get(headerTunnelNodeToken))
+		if assignedTok != "" && (a.nodeToken != assignedTok || nextCreds.NodeToken != assignedTok) {
+			nextCreds.NodeToken = assignedTok
+			changed = true
+		}
+		a.mu.RUnlock()
+
+		if changed {
+			if err := SaveNodeCredentials(a.opts.DataDir, nextCreds); err != nil {
+				return fmt.Errorf("persist node credentials after tunnel handshake: %w", err)
+			}
+		}
+
+		a.mu.Lock()
+		if normHubURL != "" {
+			a.hubURL = normHubURL
+			a.creds.HubURL = normHubURL
 		}
 		if hn := strings.TrimSpace(resp.Header.Get(headerTunnelHubName)); hn != "" {
 			a.hubName = hn
 		}
-		if assignedID := SanitizeNodeID(resp.Header.Get(HeaderHubNodeID)); assignedID != "" && a.creds.NodeID != assignedID {
+		if assignedID != "" {
 			a.creds.NodeID = assignedID
-			changed = true
 		}
-		if assignedTok := strings.TrimSpace(resp.Header.Get(headerTunnelNodeToken)); assignedTok != "" && a.nodeToken != assignedTok {
+		if assignedTok != "" && a.nodeToken != assignedTok {
 			if a.nodeToken != "" {
 				a.prevNodeToken = a.nodeToken
 				a.prevTokenUntil = time.Now().Add(15 * time.Second)
 			}
 			a.nodeToken = assignedTok
 			a.creds.NodeToken = assignedTok
-			changed = true
 		}
 		if a.enrollToken != "" {
-			// Single-use enrollment token has been redeemed; clear it from memory.
+			// Single-use enrollment token has been redeemed and new credentials persisted.
 			a.enrollToken = ""
 		}
 		a.joined = true
-		credsCopy := a.creds
-		activeNodeID = credsCopy.NodeID
+		activeNodeID = a.creds.NodeID
 		a.mu.Unlock()
-		if changed {
-			_ = SaveNodeCredentials(a.opts.DataDir, credsCopy)
-		}
 	}
 
 	sess, err := yamux.Client(newWSNetConn(wsConn), tunnelYamuxConfig())

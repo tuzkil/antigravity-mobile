@@ -1384,6 +1384,7 @@ type GatewayStackOptions struct {
 	PushRedact          bool
 	PushRedactKeepLabel bool
 	IsHub               bool
+	FixedPort           int
 	NodeAgentOpts       *hub.NodeAgentOptions
 }
 
@@ -1436,6 +1437,11 @@ func RestartHubStack(t *testing.T, prev *GatewayStack, opts GatewayStackOptions)
 	if opts.HubSecret == "" && prev != nil && prev.Hub != nil {
 		opts.HubSecret = prev.Hub.Secret()
 	}
+	if opts.FixedPort == 0 && prev != nil && prev.Server != nil && prev.Server.Listener != nil {
+		if ta, ok := prev.Server.Listener.Addr().(*net.TCPAddr); ok && ta.Port > 0 {
+			opts.FixedPort = ta.Port
+		}
+	}
 	if prev != nil {
 		prev.Stop()
 	}
@@ -1457,7 +1463,14 @@ func startGatewayStack(t *testing.T, opts GatewayStackOptions) *GatewayStack {
 		}
 	}
 
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	var ln net.Listener
+	var err error
+	if opts.FixedPort > 0 {
+		ln, err = net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", opts.FixedPort))
+	}
+	if ln == nil {
+		ln, err = net.Listen("tcp4", "127.0.0.1:0")
+	}
 	if err != nil {
 		t.Fatalf("listen loopback: %v", err)
 	}

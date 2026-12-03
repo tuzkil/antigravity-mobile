@@ -224,3 +224,20 @@ func TestBuildRouterWithStandalonePassiveNodePairing(t *testing.T) {
 		t.Fatalf("expected 200 on /gateway/status after confirmation-code pairing, got %d: %s", authedRec.Code, authedRec.Body.String())
 	}
 }
+
+func TestPosixShellQuote(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"office-01", "office-01"},
+		{"Mac-Work", "Mac-Work"},
+		{"", "''"},
+		{"Work $HOME $(id)", "'Work $HOME $(id)'"},
+		{"O'Brien `uname`", "'O'\\''Brien `uname`'"},
+	}
+	for _, tc := range cases {
+		if got := posixShellQuote(tc.in); got != tc.want {
+			t.Errorf("posixShellQuote(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

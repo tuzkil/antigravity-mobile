@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -287,5 +288,184 @@ func TestGitActionsEnforceDenyPaths_StatusCommitAllPushAndDiscard(t *testing.T) 
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "secrets", "prod.key")); err != nil || !strings.Contains(string(b), "SUPER_SECRET_KEY") {
 		t.Fatalf("secrets/prod.key was altered by denied discard: err=%v content=%q", err, string(b))
+	}
+}
+
+// TestAuditR3_DenyPathsRootGitHistoryCheckoutDiscardWorktreeSnapshotsArchiveAndMkdir verifies P1-6 and P1-7.
+func TestAuditR3_DenyPathsRootGitHistoryCheckoutDiscardWorktreeSnapshotsArchiveAndMkdir(t *testing.T) {
+	// 1. Root deny path "/" must block any absolute path.
+	if !IsPathDenied(expandNormalizedDenyPaths([]string{"/"}), "/etc/passwd") {
+		t.Fatalf("expected deny_paths=[\"/\"] to block /etc/passwd")
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ALLOWED_WORKSPACE_ROOTS", "")
+	t.Setenv("MULTIGRAVITY_ALLOWED_WORKSPACE_ROOTS", "")
+	resetWorkspaceRootsForTest()
+	t.Cleanup(resetWorkspaceRootsForTest)
+
+	root := filepath.Join(home, "repo-r3")
+	bareRemote := filepath.Join(home, "remote-r3.git")
+	if err := os.MkdirAll(filepath.Join(root, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "parent", "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runCmd := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	if out, err := exec.Command("git", "init", "--bare", bareRemote).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v (%s)", err, string(out))
+	}
+	runCmd(root, "init", "-b", "main")
+	runCmd(root, "config", "user.email", "test@example.com")
+	runCmd(root, "config", "user.name", "Test")
+	runCmd(root, "remote", "add", "origin", bareRemote)
+
+	_ = os.WriteFile(filepath.Join(root, "app", "base.txt"), []byte("v1\n"), 0o644)
+	runCmd(root, "add", ".")
+	runCmd(root, "commit", "-m", "init")
+	runCmd(root, "push", "-u", "origin", "main")
+
+	// Create branch "secret-branch" that adds parent/secrets/branch.key, then switch back to main.
+	runCmd(root, "checkout", "-b", "secret-branch")
+	_ = os.WriteFile(filepath.Join(root, "parent", "secrets", "branch.key"), []byte("BRANCH_SECRET\n"), 0o644)
+	runCmd(root, "add", ".")
+	runCmd(root, "commit", "-m", "add branch secret")
+	runCmd(root, "checkout", "main")
+
+	// Commit 1 adds parent/secrets/transient.key; Commit 2 deletes it (net diff origin/main..HEAD has NO secret!).
+	if err := os.MkdirAll(filepath.Join(root, "parent", "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "parent", "secrets", "transient.key"), []byte("LEAK_IN_HISTORY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(root, "add", ".")
+	runCmd(root, "commit", "-m", "add transient secret")
+	_ = os.Remove(filepath.Join(root, "parent", "secrets", "transient.key"))
+	runCmd(root, "add", "-A")
+	runCmd(root, "commit", "-m", "remove transient secret")
+	_ = os.MkdirAll(filepath.Join(root, "parent", "secrets"), 0o755)
+
+	deniedSubdir := filepath.Join(root, "parent", "secrets")
+	denyHdr := EncodeDenyPathsHeader([]string{deniedSubdir})
+
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"trajectorySummaries":{"casc-r3":{"workspaces":[{"workspaceFolderAbsoluteUri":"` + filePathToURI(root) + `"}]}}}`))
+		case strings.HasSuffix(r.URL.Path, "/GetArtifactSnapshots"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"artifactSnapshots":[` +
+				`{"artifactName":"ok.md","artifactAbsoluteUri":"` + filePathToURI(filepath.Join(root, "app", "ok.md")) + `","content":"ok"},` +
+				`{"artifactName":"secret.md","artifactAbsoluteUri":"` + filePathToURI(filepath.Join(deniedSubdir, "secret.md")) + `","content":"TOPSECRET"}` +
+				`]}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+
+	reqWithDeny := func(method, path, body string) *http.Request {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Mgy-Hub-Forwarded", "1")
+		req.Header.Set(HeaderHubDenyPaths, denyHdr)
+		return req
+	}
+
+	// 2. gitPush MUST inspect full commit history (git log) and reject pushing the add+delete secret commits with 403!
+	pushRec := httptest.NewRecorder()
+	p.HandleGitPush(pushRec, reqWithDeny(http.MethodPost, "/gateway/git/push", `{"cascadeId":"casc-r3"}`))
+	if pushRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 pushing add+delete secret history, got %d (%s)", pushRec.Code, pushRec.Body.String())
+	}
+
+	// 3. /gateway/git/checkout switching to branch touching denied subdir -> 403!
+	coRec := httptest.NewRecorder()
+	p.HandleGitExtra(coRec, reqWithDeny(http.MethodPost, "/gateway/git/checkout",
+		`{"cascadeId":"casc-r3","repoPath":"`+filepath.ToSlash(root)+`","branch":"secret-branch"}`))
+	if coRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 checking out branch touching denied subdir, got %d (%s)", coRec.Code, coRec.Body.String())
+	}
+
+	// 4. /gateway/git/discard targeting parent dir ("parent") or "." containing denied subdir -> 403!
+	for _, target := range []string{"parent", "."} {
+		dRec := httptest.NewRecorder()
+		p.HandleGitExtra(dRec, reqWithDeny(http.MethodPost, "/gateway/git/discard",
+			`{"cascadeId":"casc-r3","repoPath":"`+filepath.ToSlash(root)+`","paths":["`+target+`"]}`))
+		if dRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 discarding %q enclosing denied subdir, got %d (%s)", target, dRec.Code, dRec.Body.String())
+		}
+	}
+
+	// 5. HandleWorktree create on repo enclosing denied subdir -> 403!
+	wtRec := httptest.NewRecorder()
+	p.HandleWorktree(wtRec, reqWithDeny(http.MethodPost, "/gateway/worktree/create",
+		`{"repoUri":"`+filePathToURI(root)+`","worktreeName":"wt-leak"}`))
+	if wtRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 creating worktree for repo with denied subdir, got %d (%s)", wtRec.Code, wtRec.Body.String())
+	}
+
+	// 6. HandleArtifactSnapshots strips denied snapshot entries and blocks denied filter URI.
+	snapRec := httptest.NewRecorder()
+	p.HandleArtifactSnapshots(snapRec, reqWithDeny(http.MethodGet, "/gateway/artifacts/snapshots?cascadeId=casc-r3", ""))
+	if snapRec.Code != http.StatusOK {
+		t.Fatalf("HandleArtifactSnapshots got %d (%s)", snapRec.Code, snapRec.Body.String())
+	}
+	if !strings.Contains(snapRec.Body.String(), "ok.md") || strings.Contains(snapRec.Body.String(), "TOPSECRET") {
+		t.Fatalf("expected denied artifact snapshot stripped, got %s", snapRec.Body.String())
+	}
+
+	// 7. HandleWeChatChatArchive & HandleZipEntry reject zip files under denied dir (direct and via symlink).
+	zipPath := filepath.Join(deniedSubdir, "chat.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	ew, _ := zw.Create("msg.txt")
+	_, _ = ew.Write([]byte("secret chat"))
+	_ = zw.Close()
+	_ = zf.Close()
+
+	symZip := filepath.Join(root, "app", "link.zip")
+	_ = os.Symlink(zipPath, symZip)
+
+	for _, u := range []string{filePathToURI(zipPath), filePathToURI(symZip)} {
+		wcRec := httptest.NewRecorder()
+		p.HandleWeChatChatArchive(wcRec, reqWithDeny(http.MethodGet, "/api/v1/files/wechat-chat?uri="+u, ""))
+		if wcRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for HandleWeChatChatArchive(%s), got %d", u, wcRec.Code)
+		}
+		zeRec := httptest.NewRecorder()
+		p.HandleZipEntry(zeRec, reqWithDeny(http.MethodGet, "/api/v1/files/zip-entry?uri="+u+"&entry=msg.txt", ""))
+		if zeRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for HandleZipEntry(%s), got %d", u, zeRec.Code)
+		}
+	}
+
+	// 8. HandleCreateLocalDir & HandleCloneGitHubRepo reject targets under denied dir.
+	mkRec := httptest.NewRecorder()
+	p.HandleCreateLocalDir(mkRec, reqWithDeny(http.MethodPost, "/gateway/fs/mkdir",
+		`{"parentPath":"`+filepath.ToSlash(deniedSubdir)+`","name":"sub"}`))
+	if mkRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on HandleCreateLocalDir under denied dir, got %d (%s)", mkRec.Code, mkRec.Body.String())
+	}
+
+	clRec := httptest.NewRecorder()
+	p.HandleCloneGitHubRepo(clRec, reqWithDeny(http.MethodPost, "/gateway/projects/clone",
+		`{"repoSlug":"octocat/hello","parentDir":"`+filepath.ToSlash(deniedSubdir)+`","async":true}`))
+	if clRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on HandleCloneGitHubRepo into denied dir, got %d (%s)", clRec.Code, clRec.Body.String())
 	}
 }

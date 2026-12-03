@@ -194,8 +194,9 @@ type Proxy struct {
 	cachedProjectsAt     time.Time
 	projectsFlights      flightGroup[[]ProjectItem]
 
-	cloneJobsMu sync.Mutex
-	cloneJobs   map[string]*cloneRepoJob
+	cloneJobsMu        sync.Mutex
+	cloneJobs          map[string]*cloneRepoJob
+	activeCloneTargets map[string]string
 
 	remoteJobsMu sync.Mutex
 	remoteJobs   map[string]*remoteConnectJob

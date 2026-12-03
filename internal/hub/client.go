@@ -49,6 +49,57 @@ func (h *Hub) newHubTransport() *http.Transport {
 	}
 }
 
+func effectiveURLPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return "443"
+	case "http", "ws":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func sameHTTPOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectiveURLPort(a) == effectiveURLPort(b)
+}
+
+// strictNoCrossOriginRedirect blocks cross-origin redirects and protocol downgrades on
+// credential-bearing Hub/Node HTTP requests so Authorization, X-Mgy-Hub-Token, and
+// enrollment payloads are never replayed to untrusted origins.
+func strictNoCrossOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("stopped after 5 redirects")
+	}
+	if len(via) == 0 || via[0] == nil || req == nil {
+		return http.ErrUseLastResponse
+	}
+	orig := via[0].URL
+	prev := via[len(via)-1].URL
+	if strings.EqualFold(prev.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing redirect scheme downgrade from %s to %s", prev.Scheme, req.URL.Scheme)
+	}
+	if !sameHTTPOrigin(orig, req.URL) {
+		return fmt.Errorf("refusing cross-origin redirect from %s to %s", orig.Host, req.URL.Host)
+	}
+	return nil
+}
+
+func noAutoRedirect(_ *http.Request, _ []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 func isStrippedForwardHeader(k string) bool {
 	if isHopByHopHeader(k) {
 		return true
@@ -153,6 +204,22 @@ func (h *Hub) doNodeRequest(ctx context.Context, client *http.Client, node NodeC
 	return resp.StatusCode, resp.Header, respBody, nil
 }
 
+func isStreamingHTTPResponse(reqPath string, hdr http.Header) bool {
+	if strings.Contains(reqPath, "Stream") || strings.Contains(reqPath, "stream") || strings.HasSuffix(reqPath, "/events") {
+		return true
+	}
+	if hdr != nil {
+		ct := strings.ToLower(strings.TrimSpace(hdr.Get("Content-Type")))
+		if strings.HasPrefix(ct, "text/event-stream") ||
+			strings.HasPrefix(ct, "application/connect+") ||
+			strings.HasPrefix(ct, "application/grpc") ||
+			strings.HasPrefix(ct, "application/x-ndjson") {
+			return true
+		}
+	}
+	return false
+}
+
 // forwardHTTPToNode transparently reverse-proxies an HTTP request (including streaming responses)
 // to the target remote node, optionally overriding path, rawQuery, or body bytes.
 // If inspectResp is non-nil and the response is JSON/small (non-streaming), the body is passed to inspectResp before returning.
@@ -163,6 +230,33 @@ func (h *Hub) forwardHTTPToNode(
 	overridePath string,
 	overrideRawQuery *string,
 	overrideBody []byte,
+	inspectResp func(statusCode int, body []byte),
+) {
+	h.forwardHTTPToNodeCore(w, r, node, overridePath, overrideRawQuery, overrideBody, nil, inspectResp)
+}
+
+// forwardHTTPToNodeStatusHook proxies an HTTP request without ever buffering the response body,
+// invoking onStatus immediately once upstream response headers arrive.
+func (h *Hub) forwardHTTPToNodeStatusHook(
+	w http.ResponseWriter,
+	r *http.Request,
+	node NodeConfig,
+	overridePath string,
+	overrideRawQuery *string,
+	overrideBody []byte,
+	onStatus func(statusCode int),
+) {
+	h.forwardHTTPToNodeCore(w, r, node, overridePath, overrideRawQuery, overrideBody, onStatus, nil)
+}
+
+func (h *Hub) forwardHTTPToNodeCore(
+	w http.ResponseWriter,
+	r *http.Request,
+	node NodeConfig,
+	overridePath string,
+	overrideRawQuery *string,
+	overrideBody []byte,
+	onStatus func(statusCode int),
 	inspectResp func(statusCode int, body []byte),
 ) {
 	reqPath := r.URL.Path
@@ -216,13 +310,16 @@ func (h *Hub) forwardHTTPToNode(
 
 	const maxHubInspectResponseBytes = 32 << 20 // 32 MiB passive inspection cap (covers large /btw/list responses)
 
-	if inspectResp != nil {
+	if inspectResp != nil && !isStreamingHTTPResponse(reqPath, resp.Header) {
 		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHubInspectResponseBytes+1))
 		if readErr != nil {
 			writeJSONError(w, http.StatusBadGateway, "failed to read node response")
 			return
 		}
 		if len(respBytes) <= maxHubInspectResponseBytes {
+			if onStatus != nil {
+				onStatus(resp.StatusCode)
+			}
 			inspectResp(resp.StatusCode, respBytes)
 			copyResponseHeaders(w.Header(), resp.Header, true)
 			w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
@@ -233,6 +330,9 @@ func (h *Hub) forwardHTTPToNode(
 		// Response exceeds passive JSON inspection cap: skip body parsing (pass nil so status-only
 		// hooks like BumpEvents still run), preserve upstream framing, and stream buffered prefix +
 		// remainder intact without ever truncating a 200 OK payload.
+		if onStatus != nil {
+			onStatus(resp.StatusCode)
+		}
 		inspectResp(resp.StatusCode, nil)
 		copyResponseHeaders(w.Header(), resp.Header, false)
 		w.WriteHeader(resp.StatusCode)
@@ -255,6 +355,13 @@ func (h *Hub) forwardHTTPToNode(
 				return
 			}
 		}
+	}
+
+	if onStatus != nil {
+		onStatus(resp.StatusCode)
+	}
+	if inspectResp != nil {
+		inspectResp(resp.StatusCode, nil)
 	}
 
 	copyResponseHeaders(w.Header(), resp.Header, false)

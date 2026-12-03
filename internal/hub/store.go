@@ -27,9 +27,11 @@ const (
 	randomNodeTokenPrefix  = "mgy_ntok_"
 	enrollTokenPrefix      = "mgy_enroll_"
 	defaultJoinCodeTTL     = 15 * time.Minute
-	defaultEnrollTokenTTL  = 15 * time.Minute
-	maxEnrollTokenTTL      = 24 * time.Hour
-	maxActiveEnrollTickets = 64
+	defaultEnrollTokenTTL     = 15 * time.Minute
+	maxEnrollTokenTTL         = 24 * time.Hour
+	maxActiveEnrollTickets    = 64
+	redeemedEnrollTTL         = 3 * time.Minute
+	maxRedeemedEnrollReceipts = 128
 )
 
 var safeNodeIDRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
@@ -76,6 +78,18 @@ type JoinAuthResult struct {
 	Ticket *EnrollTicket
 }
 
+// redeemedEnrollReceipt caches a recently redeemed one-time enrollment result for a short
+// window so a workstation whose initial registration response was lost in transit (e.g. 502)
+// can idempotently recover its issued credentials before its first authenticated request.
+type redeemedEnrollReceipt struct {
+	TokenHash string
+	NodeID    string
+	NodeName  string
+	NodeToken string
+	ReqNodeID string
+	ExpiresAt time.Time
+}
+
 // Store manages persisted Hub cluster nodes, shared secret, join code, enrollment tickets, and active node filter.
 type Store struct {
 	mu               sync.RWMutex
@@ -84,6 +98,7 @@ type Store struct {
 	joinCode         string
 	joinCodeIssuedAt time.Time
 	enrollTickets    map[string]EnrollTicket
+	redeemedEnroll   map[string]redeemedEnrollReceipt
 	activeFilter     string
 	nodes            map[string]NodeConfig
 }
@@ -107,6 +122,7 @@ func NewStore(dataDir, secretOverride string) (*Store, error) {
 		joinCode:         generateJoinCode(6),
 		joinCodeIssuedAt: now,
 		enrollTickets:    make(map[string]EnrollTicket),
+		redeemedEnroll:   make(map[string]redeemedEnrollReceipt),
 		nodes:            make(map[string]NodeConfig),
 	}
 
@@ -277,6 +293,49 @@ func (s *Store) IssueEnrollToken(opts EnrollOptions) EnrollTicket {
 	return ticket
 }
 
+// ExtractExplicitEnrollToken returns an explicit one-time enrollment token supplied in
+// enrollToken, secret, or joinCode (or "" if none was supplied).
+func ExtractExplicitEnrollToken(enrollToken, secret, joinCode string) string {
+	enr := strings.TrimSpace(enrollToken)
+	if enr != "" {
+		return enr
+	}
+	if sec := strings.TrimSpace(secret); IsEnrollToken(sec) {
+		return sec
+	}
+	if code := strings.TrimSpace(joinCode); IsEnrollToken(code) {
+		return code
+	}
+	return ""
+}
+
+func hashEnrollToken(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(sum[:])
+}
+
+// PeekEnrollToken validates a single-use enrollment token without consuming it.
+func (s *Store) PeekEnrollToken(rawToken string) (EnrollTicket, bool) {
+	tok := strings.TrimSpace(rawToken)
+	if !IsEnrollToken(tok) {
+		return EnrollTicket{}, false
+	}
+	now := time.Now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, t := range s.enrollTickets {
+		if now.After(t.ExpiresAt) {
+			delete(s.enrollTickets, k)
+			continue
+		}
+		if ConstantTimeEquals(tok, t.Token) {
+			return t, true
+		}
+	}
+	return EnrollTicket{}, false
+}
+
 // ConsumeEnrollToken validates and atomically consumes a single-use enrollment token.
 // When the ticket pins a NodeID, the Hub assigns that NodeID to the onboarding workstation
 // (and returns it so the workstation persists it), so auto-generated local IDs on fresh hosts do not 401.
@@ -300,6 +359,100 @@ func (s *Store) ConsumeEnrollToken(rawToken, _ string) (EnrollTicket, bool) {
 		}
 	}
 	return EnrollTicket{}, false
+}
+
+// RecordEnrollReceipt stores a short-lived idempotent retry receipt for a just-redeemed enroll token.
+func (s *Store) RecordEnrollReceipt(rawEnrollToken, reqNodeID string, cfg NodeConfig) {
+	if !IsEnrollToken(rawEnrollToken) || cfg.ID == "" || cfg.Token == "" {
+		return
+	}
+	h := hashEnrollToken(rawEnrollToken)
+	now := time.Now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.redeemedEnroll == nil {
+		s.redeemedEnroll = make(map[string]redeemedEnrollReceipt)
+	}
+	for k, rec := range s.redeemedEnroll {
+		if now.After(rec.ExpiresAt) || strings.EqualFold(rec.NodeID, cfg.ID) {
+			delete(s.redeemedEnroll, k)
+		}
+	}
+	for len(s.redeemedEnroll) >= maxRedeemedEnrollReceipts {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, rec := range s.redeemedEnroll {
+			if oldestKey == "" || rec.ExpiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = rec.ExpiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.redeemedEnroll, oldestKey)
+	}
+	s.redeemedEnroll[h] = redeemedEnrollReceipt{
+		TokenHash: h,
+		NodeID:    cfg.ID,
+		NodeName:  cfg.Name,
+		NodeToken: cfg.Token,
+		ReqNodeID: SanitizeNodeID(reqNodeID),
+		ExpiresAt: now.Add(redeemedEnrollTTL),
+	}
+}
+
+// LookupEnrollReceipt returns an unexpired idempotent retry receipt for rawEnrollToken if present.
+func (s *Store) LookupEnrollReceipt(rawEnrollToken string) (redeemedEnrollReceipt, bool) {
+	if !IsEnrollToken(rawEnrollToken) {
+		return redeemedEnrollReceipt{}, false
+	}
+	h := hashEnrollToken(rawEnrollToken)
+	now := time.Now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, rec := range s.redeemedEnroll {
+		if now.After(rec.ExpiresAt) {
+			delete(s.redeemedEnroll, k)
+		}
+	}
+	rec, ok := s.redeemedEnroll[h]
+	if !ok || now.After(rec.ExpiresAt) {
+		return redeemedEnrollReceipt{}, false
+	}
+	return rec, true
+}
+
+// ClearEnrollReceiptForToken removes any pending retry receipt once the node proves possession of nodeToken.
+func (s *Store) ClearEnrollReceiptForToken(nodeToken string) {
+	tok := strings.TrimSpace(nodeToken)
+	if tok == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, rec := range s.redeemedEnroll {
+		if ConstantTimeEquals(tok, rec.NodeToken) {
+			delete(s.redeemedEnroll, k)
+		}
+	}
+}
+
+// ClearEnrollReceiptForNode removes any pending retry receipt for nodeID.
+func (s *Store) ClearEnrollReceiptForNode(nodeID string) {
+	id := strings.TrimSpace(nodeID)
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, rec := range s.redeemedEnroll {
+		if strings.EqualFold(rec.NodeID, id) {
+			delete(s.redeemedEnroll, k)
+		}
+	}
 }
 
 func dedupeNonEmptyStrings(groups ...[]string) []string {
@@ -388,7 +541,7 @@ func (s *Store) UpsertNode(cfg NodeConfig) (NodeConfig, error) {
 	defer s.mu.Unlock()
 
 	if prev, ok := s.nodes[cfg.ID]; ok {
-		if cfg.Token == "" {
+		if cfg.Token == "" && !cfg.PendingEnroll {
 			cfg.Token = prev.Token
 		}
 		if cfg.OS == "" {
@@ -414,7 +567,7 @@ func (s *Store) UpsertNode(cfg NodeConfig) (NodeConfig, error) {
 	} else if len(cfg.DenyPaths) > 0 {
 		cfg.DenyPaths = dedupeNonEmptyStrings(cfg.DenyPaths)
 	}
-	if cfg.Token == "" {
+	if cfg.Token == "" && !cfg.PendingEnroll {
 		if cfg.Static && s.hubSecret != "" && cfg.Transport != TransportTunnel && !LegacyDerivedTokensDisabled() {
 			cfg.Token = DeriveNodeToken(s.hubSecret, cfg.ID)
 		} else {
@@ -438,6 +591,11 @@ func (s *Store) RemoveNode(idOrName string) bool {
 	defer s.mu.Unlock()
 	if _, ok := s.nodes[key]; ok {
 		delete(s.nodes, key)
+		for rk, rec := range s.redeemedEnroll {
+			if strings.EqualFold(rec.NodeID, key) {
+				delete(s.redeemedEnroll, rk)
+			}
+		}
 		if s.activeFilter == key {
 			s.activeFilter = ""
 		}
@@ -447,6 +605,11 @@ func (s *Store) RemoveNode(idOrName string) bool {
 	for id, n := range s.nodes {
 		if strings.EqualFold(id, key) || strings.EqualFold(n.Name, key) {
 			delete(s.nodes, id)
+			for rk, rec := range s.redeemedEnroll {
+				if strings.EqualFold(rec.NodeID, id) {
+					delete(s.redeemedEnroll, rk)
+				}
+			}
 			if s.activeFilter == id {
 				s.activeFilter = ""
 			}
@@ -495,24 +658,32 @@ func (s *Store) ValidateNodeToken(token string) (NodeConfig, bool) {
 	}
 	disableLegacy := LegacyDerivedTokensDisabled()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	var matched NodeConfig
+	found := false
+	hasReceipts := len(s.redeemedEnroll) > 0
 	for _, n := range s.nodes {
-		if !n.Enabled || n.Token == "" {
+		if !n.Enabled || n.Token == "" || n.PendingEnroll {
 			continue
 		}
 		if disableLegacy && !IsRandomNodeToken(n.Token) && (strings.HasPrefix(n.Token, "mgy_node_") || IsLegacyDerivedNodeToken(n.Token, s.hubSecret, n.ID)) {
 			continue
 		}
 		if ConstantTimeEquals(token, n.Token) {
-			return n, true
+			matched = n
+			found = true
+			break
 		}
 	}
-	return NodeConfig{}, false
+	s.mu.RUnlock()
+	if found && hasReceipts {
+		s.ClearEnrollReceiptForToken(matched.Token)
+	}
+	return matched, found
 }
 
-// RevokeLegacyNodeTokens clears Token on every node holding a non-random legacy token
-// (or every node when revokeAll is true), preserving ID/Name/ReadOnly/DenyPaths policy stubs
-// so operators can re-enroll each workstation cleanly via one-time `mgy hub enroll -id <id>`.
+// RevokeLegacyNodeTokens clears Token and sets PendingEnroll=true on every node holding a non-random
+// legacy token (or every node with a token when revokeAll is true), preserving ID/Name/ReadOnly/DenyPaths
+// policy stubs so operators can re-enroll each workstation strictly via node-pinned `mgy hub enroll -id <id>`.
 func (s *Store) RevokeLegacyNodeTokens(revokeAll bool) ([]NodeConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -525,7 +696,13 @@ func (s *Store) RevokeLegacyNodeTokens(revokeAll bool) ([]NodeConfig, error) {
 			continue
 		}
 		n.Token = ""
+		n.PendingEnroll = true
 		s.nodes[id] = n
+		for rk, rec := range s.redeemedEnroll {
+			if strings.EqualFold(rec.NodeID, id) {
+				delete(s.redeemedEnroll, rk)
+			}
+		}
 		revoked = append(revoked, n)
 	}
 	if len(revoked) > 0 {
@@ -538,24 +715,18 @@ func (s *Store) RevokeLegacyNodeTokens(revokeAll bool) ([]NodeConfig, error) {
 
 // AuthorizeJoin verifies either the Hub's shared cluster secret, one-time enrollment token, or LAN join code.
 func (s *Store) AuthorizeJoin(secret, joinCode string) bool {
-	_, ok := s.AuthorizeJoinRequest(secret, joinCode, "", "", false)
+	_, ok := s.AuthorizeJoinRequest(secret, joinCode, "", "", true)
 	return ok
 }
 
 // AuthorizeJoinRequest verifies node onboarding credentials:
 //  1. Single-use short-lived enrollment token (mgy_enroll_...) — always preferred for public/workstation onboarding.
 //  2. Shared cluster secret (MGY_HUB_SECRET) — constant-time match.
-//  3. Interactive 6-char LAN join code — rejected over reverse proxies by default, TTL-bounded, and rotated on use.
-func (s *Store) AuthorizeJoinRequest(secret, joinCode, enrollToken, reqNodeID string, isProxied bool) (JoinAuthResult, bool) {
+//  3. Interactive 6-char LAN join code — strictly restricted to direct LAN/loopback callers by default, TTL-bounded, and rotated on use.
+func (s *Store) AuthorizeJoinRequest(secret, joinCode, enrollToken, reqNodeID string, isDirectLAN bool) (JoinAuthResult, bool) {
 	sec := strings.TrimSpace(secret)
 	code := strings.TrimSpace(joinCode)
-	enr := strings.TrimSpace(enrollToken)
-
-	if enr == "" && IsEnrollToken(sec) {
-		enr = sec
-	} else if enr == "" && IsEnrollToken(code) {
-		enr = code
-	}
+	enr := ExtractExplicitEnrollToken(enrollToken, sec, code)
 	if enr != "" {
 		if ticket, ok := s.ConsumeEnrollToken(enr, reqNodeID); ok {
 			tCopy := ticket
@@ -573,7 +744,7 @@ func (s *Store) AuthorizeJoinRequest(secret, joinCode, enrollToken, reqNodeID st
 	}
 
 	if code != "" {
-		if isProxied && os.Getenv("MGY_ALLOW_PUBLIC_JOIN_CODE") != "1" {
+		if !isDirectLAN && os.Getenv("MGY_ALLOW_PUBLIC_JOIN_CODE") != "1" {
 			return JoinAuthResult{}, false
 		}
 		s.mu.Lock()

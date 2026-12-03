@@ -20,9 +20,10 @@
 
     <key>EnvironmentVariables</key>
     <dict>
-        <!-- 替换为你的集群共享密钥（首次接入后会持久化专属 node_token 至 ~/.multigravity/hub_node.json） -->
-        <key>MGY_HUB_SECRET</key>
-        <string>replace_with_32byte_random_hex_secret</string>
+        <!-- 安全建议：切勿在此处写入或分发集群共享密钥 MGY_HUB_SECRET！
+             首次上线前，先在 Hub 上运行 `mgy hub enroll -name Mac-Work` 签发一次性入网令牌，
+             在本机手动执行一次 `mgy node -hub https://hub.example.com -enroll <令牌> -name Mac-Work -no-discovery`
+             将独立随机 node_token 持久化至 ~/.multigravity/hub_node.json，随后再加载本 launchd 服务。 -->
         <key>CF_TUNNEL_ENABLED</key>
         <string>0</string>
         <key>APNS_ENABLED</key>

@@ -37,6 +37,14 @@ func TestCompareVersions(t *testing.T) {
 		{"1.2.0-rc.2", "1.2.0-rc.1", 1},
 		{"1.2.0-rc.10", "1.2.0-rc.2", 1},
 		{"1.2.0-beta.1", "1.2.0-alpha.9", 1},
+		// Enhanced Hub post-releases rank above their base upstream release and below the next patch release.
+		{"v1.3.0-hub.4", "1.3.0", 1},
+		{"1.3.0", "v1.3.0-hub.4", -1},
+		{"v1.3.0-hub.5", "v1.3.0-hub.4", 1},
+		{"v1.3.0-hub.10", "v1.3.0-hub.5", 1},
+		{"v1.3.0-hub.1", "v1.3.0-rc.9", 1},
+		{"v1.3.1", "v1.3.0-hub.99", 1},
+		{"v1.3.0-hub.5", "v1.3.0-hub.5-rc.1", 1},
 	}
 	for _, tc := range tests {
 		if got := CompareVersions(tc.a, tc.b); got != tc.want {

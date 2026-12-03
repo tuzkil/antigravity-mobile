@@ -308,8 +308,12 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 			if annResp, err := p.mediumClient.Do(annReq); err == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(annResp.Body, 4096))
 				annResp.Body.Close()
-				if !isOrch && annResp.StatusCode >= 200 && annResp.StatusCode < 300 {
-					MarkCascadePlanExecuteCleared(cascadeID)
+				if annResp.StatusCode >= 200 && annResp.StatusCode < 300 {
+					if isOrch {
+						MarkCascadePlanExecuteEnabled(cascadeID)
+					} else {
+						MarkCascadePlanExecuteCleared(cascadeID)
+					}
 				}
 			}
 		}

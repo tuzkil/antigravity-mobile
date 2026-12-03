@@ -48,10 +48,11 @@ type NodeConfig struct {
 	Version   string    `json:"version,omitempty"`
 	Transport string    `json:"transport,omitempty"` // "lan" (default) or "tunnel"
 	ReadOnly  bool      `json:"read_only,omitempty"`
-	DenyPaths []string  `json:"deny_paths,omitempty"`
-	Static    bool      `json:"static,omitempty"`
-	Enabled   bool      `json:"enabled"`
-	AddedAt   time.Time `json:"added_at"`
+	DenyPaths     []string  `json:"deny_paths,omitempty"`
+	Static        bool      `json:"static,omitempty"`
+	PendingEnroll bool      `json:"pending_enroll,omitempty"`
+	Enabled       bool      `json:"enabled"`
+	AddedAt       time.Time `json:"added_at"`
 }
 
 // NodeStatus is the live runtime snapshot of a registered node returned by Hub status APIs.

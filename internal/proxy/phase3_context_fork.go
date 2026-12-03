@@ -655,6 +655,7 @@ func (p *Proxy) HandleCascadeFork(w http.ResponseWriter, r *http.Request) {
 
 // HandleWorktree manages Git worktrees via CreateWorktree / CheckoutWorktree / GetWorktreeDiff / DeleteWorktree.
 func (p *Proxy) HandleWorktree(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -692,6 +693,10 @@ func (p *Proxy) HandleWorktree(w http.ResponseWriter, r *http.Request) {
 		validRepo, wsErr := validateWorkspaceDir(req.RepoURI, true)
 		if wsErr != nil {
 			writeRPCError(w, http.StatusForbidden, wsErr.Error())
+			return
+		}
+		if IsPathOrDescendantDeniedInContext(ctx, validRepo) {
+			writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
 			return
 		}
 		req.RepoURI = filePathToURI(validRepo)
@@ -750,11 +755,19 @@ func (p *Proxy) HandleWorktree(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, http.StatusForbidden, wsErr.Error())
 			return
 		}
+		if IsPathOrDescendantDeniedInContext(ctx, validWT) {
+			writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
+			return
+		}
 		req.WorktreeDirURI = filePathToURI(validWT)
 		if req.TargetWorkspaceURI != "" {
 			validTarget, tErr := validateWorkspaceDir(req.TargetWorkspaceURI, true)
 			if tErr != nil {
 				writeRPCError(w, http.StatusForbidden, tErr.Error())
+				return
+			}
+			if IsPathOrDescendantDeniedInContext(ctx, validTarget) {
+				writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
 				return
 			}
 			req.TargetWorkspaceURI = filePathToURI(validTarget)
@@ -779,6 +792,10 @@ func (p *Proxy) HandleWorktree(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, http.StatusForbidden, wsErr.Error())
 			return
 		}
+		if IsPathOrDescendantDeniedInContext(ctx, validWT) {
+			writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
+			return
+		}
 		req.WorktreeDirURI = filePathToURI(validWT)
 		body, status, err := p.callUpstreamRPC(ctx, "GetWorktreeDiff", map[string]interface{}{
 			"worktreeDirUri": req.WorktreeDirURI,
@@ -791,6 +808,7 @@ func (p *Proxy) HandleWorktree(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, status, strings.TrimSpace(string(body)))
 			return
 		}
+		body = filterWorktreeDiffJSON(ctx, validWT, body)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
@@ -798,6 +816,10 @@ func (p *Proxy) HandleWorktree(w http.ResponseWriter, r *http.Request) {
 		validWT, wsErr := validateWorkspaceDir(req.WorktreeDirURI, true)
 		if wsErr != nil {
 			writeRPCError(w, http.StatusForbidden, wsErr.Error())
+			return
+		}
+		if IsPathOrDescendantDeniedInContext(ctx, validWT) {
+			writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
 			return
 		}
 		req.WorktreeDirURI = filePathToURI(validWT)
@@ -818,9 +840,57 @@ func (p *Proxy) HandleWorktree(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func filterWorktreeDiffJSON(ctx context.Context, worktreeRoot string, raw []byte) []byte {
+	denyPaths := DenyPathsFromContext(ctx)
+	if len(denyPaths) == 0 || len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
+	var root map[string]interface{}
+	if json.Unmarshal(raw, &root) != nil || root == nil {
+		return raw
+	}
+	entryDenied := func(m map[string]interface{}) bool {
+		for _, k := range []string{"path", "filePath", "relativePath", "uri", "absoluteUri", "fileUri", "oldPath", "newPath"} {
+			v, _ := m[k].(string)
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if IsPathDenied(denyPaths, v) || isGitRelPathDenied(denyPaths, worktreeRoot, v) {
+				return true
+			}
+		}
+		return false
+	}
+	changed := false
+	for _, listKey := range []string{"files", "diffs", "changes", "fileDiffs", "entries"} {
+		arr, ok := root[listKey].([]interface{})
+		if !ok {
+			continue
+		}
+		kept := make([]interface{}, 0, len(arr))
+		for _, item := range arr {
+			if m, ok := item.(map[string]interface{}); ok && entryDenied(m) {
+				changed = true
+				continue
+			}
+			kept = append(kept, item)
+		}
+		root[listKey] = kept
+	}
+	if !changed {
+		return raw
+	}
+	if encoded, err := json.Marshal(root); err == nil {
+		return encoded
+	}
+	return raw
+}
+
 // HandleCreateProject registers a local folder path as an Antigravity workspace project
 // using ResolveFolder + CreateProject RPC (falling back to local ~/.gemini/config/projects JSON if offline).
 func (p *Proxy) HandleCreateProject(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -842,6 +912,10 @@ func (p *Proxy) HandleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, wsErr := validateWorkspaceDir(cleanPath, true); wsErr != nil {
 		writeRPCError(w, http.StatusForbidden, wsErr.Error())
+		return
+	}
+	if IsPathDeniedInContext(r.Context(), cleanPath) {
+		writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
 		return
 	}
 

@@ -765,6 +765,9 @@ func (p *Proxy) resolveSafeZipPath(ctx context.Context, uri, cascadeID string) (
 	if uri == "" && cascadeID == "" {
 		return "", http.StatusBadRequest, errors.New("uri or cascade_id is required")
 	}
+	if uri != "" && IsPathDeniedInContext(ctx, uri) {
+		return "", http.StatusForbidden, errors.New("access to file is restricted")
+	}
 	filePath, err := p.resolveFilePathForRequest(ctx, uri, cascadeID)
 	if err != nil {
 		if errors.Is(err, errAccessRestricted) {
@@ -772,10 +775,13 @@ func (p *Proxy) resolveSafeZipPath(ctx context.Context, uri, cascadeID string) (
 		}
 		return "", http.StatusBadRequest, fmt.Errorf("failed to resolve file path: %w", err)
 	}
+	if IsPathDeniedInContext(ctx, filePath) {
+		return "", http.StatusForbidden, errors.New("access to file is restricted")
+	}
 	if resolved, err := filepath.EvalSymlinks(filePath); err == nil {
 		filePath = resolved
 	}
-	if !IsSafeReadableFilePath(filePath) {
+	if IsPathDeniedInContext(ctx, filePath) || !IsSafeReadableFilePath(filePath) {
 		return "", http.StatusForbidden, errors.New("access to file is restricted")
 	}
 	st, err := os.Stat(filePath)
@@ -787,6 +793,7 @@ func (p *Proxy) resolveSafeZipPath(ctx context.Context, uri, cascadeID string) (
 
 // HandleWeChatChatArchive handles GET /api/v1/files/wechat-chat?uri=...&cascade_id=...
 func (p *Proxy) HandleWeChatChatArchive(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -820,6 +827,7 @@ func (p *Proxy) HandleWeChatChatArchive(w http.ResponseWriter, r *http.Request) 
 
 // HandleZipEntry handles GET /api/v1/files/zip-entry?uri=...&entry=...&thumb=1
 func (p *Proxy) HandleZipEntry(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return

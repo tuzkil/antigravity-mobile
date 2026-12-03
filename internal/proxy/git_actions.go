@@ -157,6 +157,26 @@ func isGitRelPathDenied(denyPaths []string, repoRoot, rel string) bool {
 	return false
 }
 
+func isGitRelPathOrDescendantDenied(denyPaths []string, repoRoot, rel string) bool {
+	if len(denyPaths) == 0 {
+		return false
+	}
+	cleanRel := strings.TrimSpace(rel)
+	if cleanRel == "" {
+		return false
+	}
+	full := filepath.Join(repoRoot, filepath.FromSlash(cleanRel))
+	if IsPathOrDescendantDenied(denyPaths, full) {
+		return true
+	}
+	if abs := resolveRepoSubpath(repoRoot, cleanRel); abs != "" && abs != full {
+		if IsPathOrDescendantDenied(denyPaths, abs) {
+			return true
+		}
+	}
+	return false
+}
+
 func filterGitStatusByDenyPaths(ctx context.Context, repoRoot string, st *GitStatusResponse) (*GitStatusResponse, int, error) {
 	if IsPathDeniedInContext(ctx, repoRoot) {
 		return nil, 0, errGitPathDenied
@@ -472,7 +492,7 @@ func gitCommit(ctx context.Context, repoRoot, message string, paths []string) (*
 	denyPaths := DenyPathsFromContext(ctx)
 	if len(denyPaths) > 0 {
 		for _, raw := range paths {
-			if isGitRelPathDenied(denyPaths, repoRoot, raw) {
+			if isGitRelPathOrDescendantDenied(denyPaths, repoRoot, raw) {
 				return nil, errGitPathDenied
 			}
 		}
@@ -543,27 +563,29 @@ func gitCommit(ctx context.Context, repoRoot, message string, paths []string) (*
 		selected = append(selected, renameSources...)
 	}
 
-	// Pre-commit staged-file audit: verify no staged file being committed falls under deny_paths.
+	// Pre-commit staged-file audit: verify no staged file being committed falls under deny_paths (fail-closed).
 	if len(denyPaths) > 0 {
 		diffArgs := []string{"diff", "--cached", "--name-only", "-z"}
 		if len(selected) > 0 {
 			diffArgs = append(diffArgs, "--")
 			diffArgs = append(diffArgs, selected...)
 		}
-		if stagedRaw, dErr := runGit(ctx, repoRoot, gitStatusTimeout, diffArgs...); dErr == nil {
-			var deniedStaged []string
-			for _, part := range strings.Split(stagedRaw, "\x00") {
-				if part == "" {
-					continue
-				}
-				if isGitRelPathDenied(denyPaths, repoRoot, part) {
-					deniedStaged = append(deniedStaged, part)
-				}
+		stagedRaw, dErr := runGit(ctx, repoRoot, gitStatusTimeout, diffArgs...)
+		if dErr != nil {
+			return nil, fmt.Errorf("failed to audit staged files against deny_paths: %w", dErr)
+		}
+		var deniedStaged []string
+		for _, part := range strings.Split(stagedRaw, "\x00") {
+			if part == "" {
+				continue
 			}
-			if len(deniedStaged) > 0 {
-				_, _ = runGit(ctx, repoRoot, gitCommitTimeout, append([]string{"reset", "-q", "HEAD", "--"}, deniedStaged...)...)
-				return nil, errGitPathDenied
+			if isGitRelPathDenied(denyPaths, repoRoot, part) {
+				deniedStaged = append(deniedStaged, part)
 			}
+		}
+		if len(deniedStaged) > 0 {
+			_, _ = runGit(ctx, repoRoot, gitCommitTimeout, append([]string{"reset", "-q", "HEAD", "--"}, deniedStaged...)...)
+			return nil, errGitPathDenied
 		}
 	}
 
@@ -597,22 +619,26 @@ func gitPush(ctx context.Context, repoRoot string) (string, error) {
 		return "", errors.New("当前处于游离 HEAD，无法推送")
 	}
 	if denyPaths := DenyPathsFromContext(ctx); len(denyPaths) > 0 {
-		var changedRaw string
-		var checkErr error
+		// Audit the entire unpushed commit history (not just net diff upstream..HEAD) so a file
+		// added in commit 1 and deleted in commit 2 cannot be pushed out of a denied directory.
+		// Fail-closed on any git inspection error.
+		var logRange string
 		if status.Upstream != "" {
-			changedRaw, checkErr = runGit(ctx, repoRoot, gitStatusTimeout, "diff", "--name-only", "-z", status.Upstream+"..HEAD")
+			logRange = status.Upstream + "..HEAD"
 		} else {
-			changedRaw, checkErr = runGit(ctx, repoRoot, gitStatusTimeout, "show", "--pretty=format:", "--name-only", "-z", "HEAD")
+			logRange = "HEAD"
 		}
-		if checkErr == nil {
-			for _, part := range strings.Split(changedRaw, "\x00") {
-				part = strings.TrimSpace(part)
-				if part == "" {
-					continue
-				}
-				if isGitRelPathDenied(denyPaths, repoRoot, part) {
-					return "", errGitPathDenied
-				}
+		changedRaw, checkErr := runGit(ctx, repoRoot, gitStatusTimeout, "log", "--format=", "--name-only", "-z", logRange)
+		if checkErr != nil {
+			return "", fmt.Errorf("failed to audit push history against deny_paths: %w", checkErr)
+		}
+		for _, part := range strings.Split(changedRaw, "\x00") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if isGitRelPathDenied(denyPaths, repoRoot, part) {
+				return "", errGitPathDenied
 			}
 		}
 	}

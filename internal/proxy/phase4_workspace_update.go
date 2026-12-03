@@ -808,6 +808,7 @@ type ArtifactSnapshotItem struct {
 
 // HandleArtifactSnapshots serves GET/POST /gateway/artifacts/snapshots.
 func (p *Proxy) HandleArtifactSnapshots(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -833,6 +834,10 @@ func (p *Proxy) HandleArtifactSnapshots(w http.ResponseWriter, r *http.Request) 
 	}
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		writeRPCError(w, http.StatusBadRequest, i18n.T4For(uiLang, "缺少有效的 cascadeId", "缺少有效的 cascadeId", "Missing valid cascadeId", "有効な cascadeId が指定されていません"))
+		return
+	}
+	if filterURI != "" && IsPathDeniedInContext(r.Context(), filterURI) {
+		writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
 		return
 	}
 
@@ -882,6 +887,9 @@ func (p *Proxy) HandleArtifactSnapshots(w http.ResponseWriter, r *http.Request) 
 	out := make([]ArtifactSnapshotItem, 0, len(up.ArtifactSnapshots))
 	for i, s := range up.ArtifactSnapshots {
 		itemURI := strings.TrimSpace(s.ArtifactAbsoluteURI)
+		if itemURI != "" && IsPathDeniedInContext(r.Context(), itemURI) {
+			continue
+		}
 		itemName := firstNonEmpty(strings.TrimSpace(s.ArtifactName), filepath.Base(uriToFilePath(itemURI)))
 		if wantPath != "" {
 			gotPath := normPath(itemURI)
@@ -918,6 +926,7 @@ func (p *Proxy) HandleArtifactSnapshots(w http.ResponseWriter, r *http.Request) 
 
 // HandleWorktreePR serves POST /gateway/worktree/pr.
 func (p *Proxy) HandleWorktreePR(w http.ResponseWriter, r *http.Request) {
+	r = withRequestDenyPaths(r)
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -949,6 +958,10 @@ func (p *Proxy) HandleWorktreePR(w http.ResponseWriter, r *http.Request) {
 	repoRoot, err := p.resolveCascadeRepo(ctx, cid, port, token)
 	if err != nil {
 		writeRPCError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if IsPathOrDescendantDeniedInContext(ctx, repoRoot) {
+		writeRPCError(w, http.StatusForbidden, errGitPathDenied.Error())
 		return
 	}
 	payload := map[string]interface{}{

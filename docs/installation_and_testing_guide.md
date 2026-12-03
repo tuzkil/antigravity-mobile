@@ -26,13 +26,13 @@
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
 # GitHub 官方固定版本标签（推荐，脚本内置 SHA-256 强校验与下载镜像回退）
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell / Windows Terminal)
 ```powershell
 # GitHub 官方固定版本标签（推荐，脚本内置 SHA-256 强校验与下载镜像回退）
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.ps1 | iex
 ```
 
 #### 🔄 已安装用户一键自更新
@@ -128,7 +128,7 @@ flowchart TD
 ### 场景一：在线安装与版本验收
 ```bash
 rm -f ~/.local/bin/mgy
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
 which mgy
 mgy version   # 预期输出 1.3.0（或当前最新正式版）
 ```
@@ -175,13 +175,13 @@ mgy service uninstall      # 停止并卸载后台服务
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
 # GitHub 官方固定版本标签
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell)
 ```powershell
 # GitHub 官方固定版本标签
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.ps1 | iex
 ```
 
 ### 方法 B：使用本地卸载脚本与保留选项

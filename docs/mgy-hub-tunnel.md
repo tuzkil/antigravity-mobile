@@ -167,23 +167,24 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o ./bin/mgy-windows-amd64.exe 
   }
   ```
 
-### 第三步：在各工作站启动 Node 并接入隧道
+### 第三步：在各工作站签发一次性入网令牌并接入隧道
 
-在每台装有 Antigravity 的电脑上：
+先在公网 Hub 服务器上签发短时、一次性入网令牌（避免向各工作站分发集群共享密钥 `MGY_HUB_SECRET`）：
 
 ```bash
-export MGY_HUB_SECRET="<与 Hub 一致的集群密钥>"
-
-# 方式 A：显式启用反向隧道（推荐，同时关闭局域网广播）
-mgy node -hub https://hub.example.com -tunnel -name Mac-Work -no-discovery
-
-# 方式 B：直连 https:// 或 wss:// 公网地址且未指定内网广播地址时，也会自动启用反向隧道
-mgy node -hub wss://hub.example.com -name Home-PC -no-discovery
+mgy hub enroll -name Mac-Work
 ```
 
-- macOS 开机自启模板见 [`deploy/launchd/com.multigravity.mgy-node.plist`](../deploy/launchd/com.multigravity.mgy-node.plist)。
+再在每台装有 Antigravity 的电脑上执行接入（直连 `https://` 或 `wss://` 公网地址且未指定内网广播地址时会自动启用反向隧道）：
+
+```bash
+# 推荐：使用一次性入网令牌 + 关闭局域网广播
+mgy node -hub https://hub.example.com -enroll <一次性入网令牌> -name Mac-Work -no-discovery
+```
+
+- macOS 开机自启模板见 [`deploy/launchd/com.multigravity.mgy-node.plist`](../deploy/launchd/com.multigravity.mgy-node.plist)（先用一次性令牌完成首次接入落盘 `hub_node.json`，再加载自启服务，无需在 plist 写入 `MGY_HUB_SECRET`）。
 - 若仅在测试环境使用自签 HTTPS 证书，可临时加 `-insecure`（或 `MGY_HUB_INSECURE=1`）；**公网生产环境严禁开启 `-insecure`**。
-- 首次成功接入后，节点会在本地 `~/.multigravity/hub_node.json` 持久化专属 `node_token` 与 `node_id`，后续重连自动复用该凭证。
+- 首次成功接入后，Hub 会为节点签发独立高熵随机 `node_token`（`mgy_ntok_...`）并持久化至 `~/.multigravity/hub_node.json`，后续重连自动复用该凭证；切换目标 Hub 时会自动清空旧 Hub 凭据要求重新配对。
 
 ### 第四步：手机配对与验收
 
@@ -232,9 +233,10 @@ mgy hub enroll -name Prod-Readonly -readonly -deny "/Users/alice/.ssh,/home/depl
 }
 ```
 
-- **`read_only: true`**：禁止在该节点上创建新会话/目录/终端、发送变更请求、执行 Git 写入、修改权限等写操作；查看会话、Git 状态/分支、代码/文件搜索等只读查询可正常使用。
-- **`deny_paths`**：在 Hub 层与节点本机遍历/搜索层双重拦截文件读取、目录浏览、项目创建/克隆、工作区搜索、`@` 引用扫描与 Git/Worktree 对受限目录及其子目录（含符号链接目标）的访问。
-- **配置加载校验与热重注册安全**：`hub_nodes.json` 出现 JSON 语法错误或无效 LAN 记录时 Hub 启动会直接报错而不会静默丢弃策略；节点重启重新连入时，Hub 的 `UpsertNode` 会完整保留运维手动配置的 `transport`、`read_only` 与 `deny_paths`。
+- **`read_only: true`**：禁止在该节点上创建新会话/目录/终端、发起会写回会话的语音通话（`/voice/ws`）、发送变更请求、执行 Git 写入、修改权限等写操作；查看会话、Git 状态/分支、代码/文件搜索、只读终端输出流等查询可正常使用。
+- **`deny_paths`**：在 Hub 层与节点本机遍历/搜索层双重拦截文件读取、文档快照、归档读取、目录浏览/新建、项目列表与克隆、工作区搜索、`@` 引用扫描与 Git/Worktree（`status`/`commit`/`push` 全历史/`checkout`/`discard`/`worktree`）对受限目录及其子目录（含符号链接目标与根路径 `/`）的访问。
+- **交互式终端安全边界**：`deny_paths` 作用于网关与 Hub 的 API 层；若对可写节点开放交互式终端（`/gateway/terminal/*`），终端内执行命令将继承该节点的操作系统用户权限。对需要严格文件隔离的敏感主机，请配置 `read_only: true`，或以最小权限专用 OS 用户 / 容器运行节点。
+- **配置加载校验与热重注册安全**：`hub_nodes.json` 出现 JSON 语法错误或无效 LAN 记录时 Hub 启动会直接报错而不会静默丢弃策略；已注册节点携带新签发的一次性入网令牌重新接入时，Hub 会优先校验并合并更严格的新策略同时轮换独立随机 `node_token`。
 
 ### 2. 读写默认分离
 当请求不带具体会话或节点上下文时（如查全局配额、拉取模型列表 vs 新建未指定项目的对话）：
@@ -282,8 +284,8 @@ mgy pair                       # 生成手机配对二维码
    - Hub 仅监听 `127.0.0.1:58900`，对外只通过 HTTPS 反代暴露 `443` 端口；
    - `MGY_HUB_SECRET` 与 `MULTIGRAVITY_ADMIN_TOKEN` 均使用 32 字节以上高强度随机串，配置文件 `chmod 600`；
    - 开启 `MULTIGRAVITY_DISABLE_QUERY_TOKEN=1`，禁止 URL 参数传 Token；
-   - **切勿在公网依赖 6 位短 `JoinCode` 接入节点**，公网节点统一使用强 `MGY_HUB_SECRET` 首次入网并自动换发专属 `node_token`；
-   - 生产/重要主机配置 `read_only: true` 与 `deny_paths`。
+   - **切勿在公网依赖 6 位短 `JoinCode` 接入节点**，公网节点统一使用 Hub 签发的短时一次性入网令牌（`mgy hub enroll`）首次入网并换发独立随机 `node_token`，避免向工作站分发集群共享密钥；
+   - 生产/重要主机配置 `read_only: true` 与 `deny_paths`（若开放可写终端，请同时做好 OS 账户/容器隔离）。
 
 ---
 

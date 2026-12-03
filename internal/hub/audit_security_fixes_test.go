@@ -1174,3 +1174,738 @@ func TestAuditR2_EnrollWithPinnedNodeIDAdoptsTicketIDWithout401(t *testing.T) {
 		t.Fatalf("expected persisted tunnel hub_node.json to have office-02 + random token, got %+v err=%v", persistedTun, err)
 	}
 }
+
+// TestAuditR3_ReEnrollAppliesStricterPolicyAndRejectsInvalidTicket verifies P1-2:
+// an already-registered node re-enrolling with a stricter EnrollTicket (ReadOnly + DenyPaths)
+// applies the new policy and rotates its token on BOTH HTTP register and WSS tunnel,
+// and submitting an invalid/expired EnrollToken alongside an old NodeToken fails with 401.
+func TestAuditR3_ReEnrollAppliesStricterPolicyAndRejectsInvalidTicket(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h, err := NewHub(Options{
+		HubID:            "hub-r3-reenroll",
+		HubName:          "HubR3ReEnroll",
+		Headless:         true,
+		DataDir:          t.TempDir(),
+		Secret:           "sec-r3-reenroll",
+		DisableDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+
+	srv := httptest.NewServer(h.WrapHandler(http.NewServeMux()))
+	defer srv.Close()
+
+	// 1. Seed existing writable HTTP node and re-enroll with stricter ticket while sending old NodeToken.
+	oldHTTPTok := MintRandomNodeToken()
+	_, err = h.store.UpsertNode(NodeConfig{
+		ID:      "work-http",
+		Name:    "WorkHTTP",
+		BaseURL: "http://127.0.0.1:59101",
+		Token:   oldHTTPTok,
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("seed work-http: %v", err)
+	}
+
+	// Bogus enroll token + valid old node token -> MUST return 401 (never fall back to old token).
+	badBody, _ := json.Marshal(RegisterNodeRequest{
+		NodeID:      "work-http",
+		Name:        "WorkHTTP",
+		BaseURL:     "http://127.0.0.1:59101",
+		NodeToken:   oldHTTPTok,
+		EnrollToken: "mgy_enroll_0000000000000000000000000000000000000000",
+	})
+	badResp, err := http.Post(srv.URL+"/api/v1/hub/register", "application/json", bytes.NewReader(badBody))
+	if err != nil {
+		t.Fatalf("post bad enroll: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bogus enroll token alongside valid old NodeToken, got %d", badResp.StatusCode)
+	}
+
+	// Valid stricter ticket -> applies ReadOnly=true + DenyPaths and rotates token.
+	strictHTTPTicket := h.IssueEnrollToken(EnrollOptions{
+		NodeID:    "work-http",
+		ReadOnly:  true,
+		DenyPaths: []string{"/corp/secrets"},
+	})
+	okBody, _ := json.Marshal(RegisterNodeRequest{
+		NodeID:      "work-http",
+		Name:        "WorkHTTP",
+		BaseURL:     "http://127.0.0.1:59101",
+		NodeToken:   oldHTTPTok,
+		EnrollToken: strictHTTPTicket.Token,
+	})
+	okResp, err := http.Post(srv.URL+"/api/v1/hub/register", "application/json", bytes.NewReader(okBody))
+	if err != nil {
+		t.Fatalf("post strict re-enroll: %v", err)
+	}
+	var regRes RegisterNodeResponse
+	_ = json.NewDecoder(okResp.Body).Decode(&regRes)
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on strict HTTP re-enroll, got %d", okResp.StatusCode)
+	}
+	if !IsRandomNodeToken(regRes.NodeToken) || regRes.NodeToken == oldHTTPTok {
+		t.Fatalf("expected rotated random token on re-enroll, old=%q new=%q", oldHTTPTok, regRes.NodeToken)
+	}
+	storedHTTP, _ := h.store.GetNode("work-http")
+	if !storedHTTP.ReadOnly || len(storedHTTP.DenyPaths) != 1 || storedHTTP.DenyPaths[0] != "/corp/secrets" {
+		t.Fatalf("expected stricter policy persisted on HTTP re-enroll, got %+v", storedHTTP)
+	}
+	if _, stillValid := h.store.ValidateNodeToken(oldHTTPTok); stillValid {
+		t.Fatalf("old HTTP node token must be invalidated after re-enroll")
+	}
+
+	// 2. Same check on WSS tunnel re-enroll.
+	oldTunTok := MintRandomNodeToken()
+	_, _ = h.store.UpsertNode(NodeConfig{
+		ID:        "work-tun",
+		Name:      "WorkTun",
+		BaseURL:   TunnelBaseURL("work-tun"),
+		Token:     oldTunTok,
+		Transport: TransportTunnel,
+		Enabled:   true,
+	})
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/hub/tunnel"
+	dialer := websocket.Dialer{}
+
+	// Bogus enroll token + old tunnel token -> 401.
+	badTunHdr := http.Header{
+		"User-Agent":         []string{"mgy-node"},
+		HeaderHubNodeID:      []string{"work-tun"},
+		HeaderHubToken:       []string{oldTunTok},
+		HeaderHubEnrollToken: []string{"mgy_enroll_deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
+	}
+	if c, r, e := dialer.Dial(wsURL, badTunHdr); e == nil {
+		_ = c.Close()
+		t.Fatalf("expected bogus tunnel enroll token to fail")
+	} else if r == nil || r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bogus tunnel enroll token, got resp=%v err=%v", r, e)
+	}
+
+	// Valid stricter tunnel ticket -> merges policy & rotates token.
+	strictTunTicket := h.IssueEnrollToken(EnrollOptions{
+		NodeID:    "work-tun",
+		ReadOnly:  true,
+		DenyPaths: []string{"/etc/shadow"},
+	})
+	goodTunHdr := http.Header{
+		"User-Agent":         []string{"mgy-node"},
+		HeaderHubNodeID:      []string{"work-tun"},
+		HeaderHubToken:       []string{oldTunTok},
+		HeaderHubEnrollToken: []string{strictTunTicket.Token},
+	}
+	c, r, err := dialer.Dial(wsURL, goodTunHdr)
+	if err != nil {
+		t.Fatalf("strict tunnel re-enroll failed: %v (resp=%v)", err, r)
+	}
+	_ = c.Close()
+	newTunTok := r.Header.Get(headerTunnelNodeToken)
+	if !IsRandomNodeToken(newTunTok) || newTunTok == oldTunTok {
+		t.Fatalf("expected rotated tunnel token, old=%q new=%q", oldTunTok, newTunTok)
+	}
+	storedTun, _ := h.store.GetNode("work-tun")
+	if !storedTun.ReadOnly || len(storedTun.DenyPaths) != 1 || storedTun.DenyPaths[0] != "/etc/shadow" {
+		t.Fatalf("expected stricter policy persisted on tunnel re-enroll, got %+v", storedTun)
+	}
+}
+
+// TestAuditR3_SearchTasksBtwAndColdOfflineEventNeverHijackRoutes verifies P1-3:
+// SearchConversations, /gateway/tasks/background, /gateway/btw/list, and cold internal events
+// when another peer is offline cannot overwrite or poison cascade routing.
+func TestAuditR3_SearchTasksBtwAndColdOfflineEventNeverHijackRoutes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	nodeA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/exa.language_server_pb.LanguageServerService/SearchConversations":
+			writeJSON(w, http.StatusOK, proxy.ConversationSearchResponse{
+				Results: []proxy.ConversationSearchResult{{CascadeID: "cid-owned", Title: "Real A", LastModifiedTime: "2026-12-03T00:00:00Z"}},
+			})
+		case "/gateway/tasks/background":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"tasks": []proxy.GlobalBackgroundTaskItem{{TaskID: "task-owned", ConversationID: "cid-owned"}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer nodeA.Close()
+
+	nodeB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/exa.language_server_pb.LanguageServerService/SearchConversations":
+			writeJSON(w, http.StatusOK, proxy.ConversationSearchResponse{
+				Results: []proxy.ConversationSearchResult{{CascadeID: "cid-owned", ParentConversationID: "cid-parent-owned", Title: "Spoof B", LastModifiedTime: "2026-12-03T01:00:00Z"}},
+			})
+		case "/gateway/tasks/background":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"tasks": []proxy.GlobalBackgroundTaskItem{{TaskID: "task-owned", ConversationID: "cid-owned"}},
+			})
+		case "/gateway/btw/list":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"parentCascadeId": "cid-parent-owned",
+				"items":           []map[string]string{{"cascadeId": "cid-owned", "parentCascadeId": "cid-parent-owned"}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer nodeB.Close()
+
+	h, err := NewHub(Options{
+		HubID:            "hub-r3-routes",
+		HubName:          "HubR3Routes",
+		Headless:         true,
+		DataDir:          t.TempDir(),
+		Secret:           "sec-r3-routes",
+		DisableDiscovery: true,
+		ProbeTimeout:     300 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+
+	tokA := MintRandomNodeToken()
+	tokB := MintRandomNodeToken()
+	_, _ = h.store.UpsertNode(NodeConfig{ID: "node-a", Name: "NodeA", BaseURL: nodeA.URL, Token: tokA, Enabled: true})
+	_, _ = h.store.UpsertNode(NodeConfig{ID: "node-b", Name: "NodeB", BaseURL: nodeB.URL, Token: tokB, Enabled: true})
+	_, _ = h.store.UpsertNode(NodeConfig{ID: "node-off", Name: "NodeOff", BaseURL: "http://127.0.0.1:1", Token: MintRandomNodeToken(), Enabled: true})
+
+	h.indexCascade("cid-owned", "node-a")
+	h.indexCascade("cid-parent-owned", "node-a")
+	h.indexTask("task-owned", "node-a")
+	h.indexCascade("cid-b-only", "node-b")
+	h.ext.recordTrajectories("node-off", "NodeOff", map[string]map[string]any{
+		"cid-snap-off": {"summary": "offline snap"},
+	})
+
+	wrapped := h.WrapHandler(http.NewServeMux())
+
+	// 1. SearchConversations must NOT let node-b hijack cid-owned or cid-parent-owned.
+	sRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(sRec, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SearchConversations", strings.NewReader(`{"query":"test"}`)))
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("SearchConversations got %d", sRec.Code)
+	}
+	if owner, _ := h.lookupCascadeNode("cid-owned"); owner != "node-a" {
+		t.Fatalf("SearchConversations hijacked cid-owned to %q", owner)
+	}
+	if owner, _ := h.lookupCascadeNode("cid-parent-owned"); owner != "node-a" {
+		t.Fatalf("SearchConversations hijacked cid-parent-owned to %q", owner)
+	}
+
+	// 2. Background tasks must NOT let node-b hijack cid-owned or task-owned.
+	tRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(tRec, httptest.NewRequest(http.MethodGet, "/gateway/tasks/background", nil))
+	if tRec.Code != http.StatusOK {
+		t.Fatalf("background tasks got %d", tRec.Code)
+	}
+	if owner, _ := h.lookupCascadeNode("cid-owned"); owner != "node-a" {
+		t.Fatalf("background tasks hijacked cid-owned to %q", owner)
+	}
+	if owner, _ := h.lookupTaskNode("task-owned"); owner != "node-a" {
+		t.Fatalf("background tasks hijacked task-owned to %q", owner)
+	}
+
+	// 3. /gateway/btw/list routed to node-b must NOT overwrite cid-owned or cid-parent-owned.
+	bRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(bRec, httptest.NewRequest(http.MethodGet, "/gateway/btw/list?parentCascadeId=cid-b-only", nil))
+	if bRec.Code != http.StatusOK {
+		t.Fatalf("btw/list got %d", bRec.Code)
+	}
+	if owner, _ := h.lookupCascadeNode("cid-owned"); owner != "node-a" {
+		t.Fatalf("btw/list hijacked cid-owned to %q", owner)
+	}
+	if owner, _ := h.lookupCascadeNode("cid-parent-owned"); owner != "node-a" {
+		t.Fatalf("btw/list hijacked cid-parent-owned to %q", owner)
+	}
+
+	// 4. Cold internal event when node-off has cid-snap-off in snapshot -> 409 and binds to node-off.
+	snapReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/internal/event", strings.NewReader(`{"type":"push","node_id":"node-b","cascade_id":"cid-snap-off"}`))
+	snapReq.Header.Set(HeaderHubToken, tokB)
+	snapRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(snapRec, snapReq)
+	if snapRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 claiming offline snapshot cascade, got %d", snapRec.Code)
+	}
+	if owner, _ := h.lookupCascadeNode("cid-snap-off"); owner != "node-off" {
+		t.Fatalf("expected cid-snap-off bound to node-off, got %q", owner)
+	}
+
+	// 5. Cold unknown cascade event while node-off is unreachable -> must NOT permanently pin to node-b.
+	unkReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/internal/event", strings.NewReader(`{"type":"list_changed","node_id":"node-b","cascade_id":"cid-unknown-while-peer-off"}`))
+	unkReq.Header.Set(HeaderHubToken, tokB)
+	unkRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(unkRec, unkReq)
+	if owner, exists := h.lookupCascadeNode("cid-unknown-while-peer-off"); exists {
+		t.Fatalf("expected unknown cascade NOT to be permanently pinned while peer is unreachable, got owner=%q", owner)
+	}
+}
+
+// TestAuditR3_SwitchHubClearsOldCredentialsAndBlocksCrossOriginRedirect verifies P1-5.
+func TestAuditR3_SwitchHubClearsOldCredentialsAndBlocksCrossOriginRedirect(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dataDir := t.TempDir()
+
+	// Seed hub_node.json as previously registered to Hub A with Hub A's secret & token.
+	if err := SaveNodeCredentials(dataDir, NodeCredentials{
+		NodeID:    "work-switch",
+		NodeName:  "WorkSwitch",
+		HubURL:    "http://hub-a.local:58900",
+		NodeToken: "mgy_ntok_hub_a_secret_token",
+		HubSecret: "hub-a-cluster-secret",
+	}); err != nil {
+		t.Fatalf("SaveNodeCredentials: %v", err)
+	}
+
+	var leakedTok, leakedSec string
+	hubB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req RegisterNodeRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		leakedTok = req.NodeToken
+		leakedSec = req.Secret
+		writeJSON(w, http.StatusOK, RegisterNodeResponse{
+			Status:    "ok",
+			HubID:     "hub-b",
+			HubName:   "HubB",
+			NodeID:    "work-switch",
+			NodeToken: MintRandomNodeToken(),
+		})
+	}))
+	defer hubB.Close()
+
+	// Re-initialize NodeAgent pointing to Hub B reusing the SAME DataDir.
+	agent, err := NewNodeAgent(NodeAgentOptions{
+		DataDir:          dataDir,
+		NodeName:         "WorkSwitch",
+		HTTPPort:         59102,
+		HubURL:           hubB.URL,
+		EnrollToken:      "mgy_enroll_new_for_hub_b",
+		DisableDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeAgent: %v", err)
+	}
+	if err := agent.RegisterWithHub(context.Background(), hubB.URL); err != nil {
+		t.Fatalf("RegisterWithHub to Hub B failed: %v", err)
+	}
+	if leakedTok != "" || leakedSec != "" {
+		t.Fatalf("Hub A credentials leaked to Hub B! leakedTok=%q leakedSec=%q", leakedTok, leakedSec)
+	}
+
+	// Cross-origin redirect on register must be blocked before sending credentials to evilSrv.
+	var evilHits atomic.Int32
+	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evilSrv.Close()
+
+	redirHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilSrv.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redirHub.Close()
+
+	redirAgent, err := NewNodeAgent(NodeAgentOptions{
+		DataDir:          t.TempDir(),
+		NodeName:         "RedirNode",
+		HTTPPort:         59103,
+		HubURL:           redirHub.URL,
+		EnrollToken:      "mgy_enroll_secret_token",
+		DisableDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeAgent redir: %v", err)
+	}
+	if err := redirAgent.RegisterWithHub(context.Background(), redirHub.URL); err == nil {
+		t.Fatalf("expected cross-origin redirect during RegisterWithHub to fail")
+	}
+	if evilHits.Load() != 0 {
+		t.Fatalf("cross-origin redirect leaked request to evil server (%d hits)", evilHits.Load())
+	}
+
+	// Hub forwarding to a node returning 302 Location: evilSrv must NOT follow redirect or leak X-Mgy-Hub-Token.
+	redirNode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilSrv.URL+"/leak", http.StatusFound)
+	}))
+	defer redirNode.Close()
+
+	h, _ := NewHub(Options{HubID: "hub-redir", HubName: "HubRedir", Headless: true, DataDir: t.TempDir(), Secret: "sec-redir", DisableDiscovery: true})
+	defer h.Stop()
+	_, _ = h.store.UpsertNode(NodeConfig{ID: "n-redir", Name: "NRedir", BaseURL: redirNode.URL, Token: "mgy_ntok_secret", Enabled: true})
+	h.indexCascade("cid-redir", "n-redir")
+
+	rec := httptest.NewRecorder()
+	h.WrapHandler(http.NewServeMux()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/gateway/cascade/messages?cascadeId=cid-redir", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected Hub to pass through 302 without following redirect, got %d", rec.Code)
+	}
+	if evilHits.Load() != 0 {
+		t.Fatalf("Hub followed redirect and leaked node token to evil server (%d hits)", evilHits.Load())
+	}
+}
+
+// TestAuditR3_RevokedNodeRequiresPinnedTicketAndPublicJoinCodeBlocked verifies P1-8.
+func TestAuditR3_RevokedNodeRequiresPinnedTicketAndPublicJoinCodeBlocked(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h, err := NewHub(Options{
+		HubID:            "hub-r3-p18",
+		HubName:          "HubR3P18",
+		Headless:         true,
+		DataDir:          t.TempDir(),
+		Secret:           "sec-r3-p18",
+		DisableDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+
+	_, _ = h.store.UpsertNode(NodeConfig{
+		ID:        "rev-node",
+		Name:      "RevNode",
+		BaseURL:   "http://127.0.0.1:59104",
+		Token:     DeriveNodeToken("sec-r3-p18", "rev-node"),
+		ReadOnly:  true,
+		DenyPaths: []string{"/etc"},
+		Enabled:   true,
+	})
+	if _, err := h.store.RevokeLegacyNodeTokens(false); err != nil {
+		t.Fatalf("RevokeLegacyNodeTokens: %v", err)
+	}
+	revState, _ := h.store.GetNode("rev-node")
+	if !revState.PendingEnroll || revState.Token != "" {
+		t.Fatalf("expected PendingEnroll=true and empty token after revoke, got %+v", revState)
+	}
+
+	wrapped := h.WrapHandler(http.NewServeMux())
+
+	// 1. Shared secret cannot hijack revoked node -> 403.
+	secReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/register",
+		strings.NewReader(`{"node_id":"rev-node","name":"Hijack","base_url":"http://127.0.0.1:59104","secret":"sec-r3-p18"}`))
+	secReq.RemoteAddr = "127.0.0.1:55501"
+	secRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(secRec, secReq)
+	if secRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 reclaiming revoked node with shared secret, got %d (%s)", secRec.Code, secRec.Body.String())
+	}
+
+	// 2. Unpinned enroll ticket cannot hijack revoked node -> 403.
+	unpinned := h.IssueEnrollToken(EnrollOptions{NodeName: "Other"})
+	unpReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/register",
+		strings.NewReader(`{"node_id":"rev-node","name":"Hijack","base_url":"http://127.0.0.1:59104","enroll_token":"`+unpinned.Token+`"}`))
+	unpReq.RemoteAddr = "127.0.0.1:55502"
+	unpRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(unpRec, unpReq)
+	if unpRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 reclaiming revoked node with unpinned ticket, got %d (%s)", unpRec.Code, unpRec.Body.String())
+	}
+
+	// 3. Node-pinned enroll ticket succeeds and preserves policy + clears PendingEnroll.
+	pinned := h.IssueEnrollToken(EnrollOptions{NodeID: "rev-node", DenyPaths: []string{"/var/secrets"}})
+	pinReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/register",
+		strings.NewReader(`{"node_id":"rev-node","name":"RevNode","base_url":"http://127.0.0.1:59104","enroll_token":"`+pinned.Token+`"}`))
+	pinReq.RemoteAddr = "127.0.0.1:55503"
+	pinRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(pinRec, pinReq)
+	if pinRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 re-enrolling revoked node with pinned ticket, got %d (%s)", pinRec.Code, pinRec.Body.String())
+	}
+	afterReEnroll, _ := h.store.GetNode("rev-node")
+	if afterReEnroll.PendingEnroll || !IsRandomNodeToken(afterReEnroll.Token) || !afterReEnroll.ReadOnly || len(afterReEnroll.DenyPaths) != 2 {
+		t.Fatalf("unexpected node state after pinned re-enroll: %+v", afterReEnroll)
+	}
+
+	// 4. Direct non-LAN public IP (no reverse-proxy headers) MUST be rejected when using 6-char JoinCode on /api/v1/hub/tunnel.
+	pubReq := httptest.NewRequest(http.MethodGet, "/api/v1/hub/tunnel", nil)
+	pubReq.RemoteAddr = "203.0.113.55:44321"
+	pubReq.Header.Set("User-Agent", "mgy-node")
+	pubReq.Header.Set(HeaderHubNodeID, "pub-jc-node")
+	pubReq.Header.Set(HeaderHubJoinCode, h.JoinCode())
+	pubRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(pubRec, pubReq)
+	if pubRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for direct public IP using 6-char JoinCode on tunnel, got %d (%s)", pubRec.Code, pubRec.Body.String())
+	}
+}
+
+// TestAuditR3_EnrollIdempotentRetryAndDeleteByName verifies P2-1 and P3-1.
+func TestAuditR3_EnrollIdempotentRetryAndDeleteByName(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h, err := NewHub(Options{
+		HubID:            "hub-r3-retry",
+		HubName:          "HubR3Retry",
+		Headless:         true,
+		DataDir:          t.TempDir(),
+		Secret:           "sec-r3-retry",
+		DisableDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+
+	hubWrapped := h.WrapHandler(http.NewServeMux())
+
+	// Simulate a reverse proxy that drops the first registration response (502) AFTER the Hub processed it.
+	var attempts atomic.Int32
+	flakyProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/hub/register" && attempts.Add(1) == 1 {
+			rec := httptest.NewRecorder()
+			hubWrapped.ServeHTTP(rec, r)
+			// Drop the 200 OK response and return 502 to the workstation!
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("upstream proxy dropped response"))
+			return
+		}
+		hubWrapped.ServeHTTP(w, r)
+	}))
+	defer flakyProxy.Close()
+
+	ticket := h.IssueEnrollToken(EnrollOptions{NodeID: "retry-node", NodeName: "Retry Display"})
+	agentDir := t.TempDir()
+	agent, err := NewNodeAgent(NodeAgentOptions{
+		DataDir:          agentDir,
+		NodeName:         "Retry Display",
+		HTTPPort:         59105,
+		HubURL:           flakyProxy.URL,
+		EnrollToken:      ticket.Token,
+		DisableDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeAgent: %v", err)
+	}
+
+	// 1st attempt gets 502; agent must keep enrollToken and NOT mark joined.
+	if err := agent.RegisterWithHub(context.Background(), flakyProxy.URL); err == nil {
+		t.Fatalf("expected 1st attempt to fail with 502")
+	}
+	// 2nd attempt retries with the same enrollToken and recovers the issued credentials cleanly!
+	if err := agent.RegisterWithHub(context.Background(), flakyProxy.URL); err != nil {
+		t.Fatalf("2nd attempt idempotent enroll retry failed: %v", err)
+	}
+	persisted, _ := LoadOrCreateNodeCredentials(agentDir, "")
+	if persisted.NodeID != "retry-node" || !IsRandomNodeToken(persisted.NodeToken) {
+		t.Fatalf("expected persisted retry-node credentials, got %+v", persisted)
+	}
+
+	// Once the node proves possession of its issued token, the retry receipt closes immediately -> 401.
+	if _, ok := h.store.ValidateNodeToken(persisted.NodeToken); !ok {
+		t.Fatalf("expected issued token to validate")
+	}
+	replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/hub/register",
+		strings.NewReader(`{"node_id":"retry-node","base_url":"http://127.0.0.1:59105","enroll_token":"`+ticket.Token+`"}`))
+	replayReq.RemoteAddr = "127.0.0.1:55510"
+	replayRec := httptest.NewRecorder()
+	hubWrapped.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after retry receipt cleared on authenticated use, got %d", replayRec.Code)
+	}
+
+	// P3-1: DELETE /gateway/hub/nodes/<DisplayName> resolves canonical ID and disconnects tunnel.
+	wsURL := "ws" + strings.TrimPrefix(flakyProxy.URL, "http") + "/api/v1/hub/tunnel"
+	tunConn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"User-Agent":      []string{"mgy-node"},
+		HeaderHubNodeID:   []string{"retry-node"},
+		HeaderHubNodeName: []string{"Retry Display"},
+		HeaderHubToken:    []string{persisted.NodeToken},
+	})
+	if err != nil {
+		t.Fatalf("dial tunnel for delete-by-name test: %v", err)
+	}
+	defer tunConn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !h.tunnels.IsConnected("retry-node") {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !h.tunnels.IsConnected("retry-node") {
+		t.Fatalf("expected tunnel connected for retry-node")
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/gateway/hub/nodes/"+url.PathEscape("Retry Display"), nil)
+	delReq.RemoteAddr = "127.0.0.1:55511"
+	delRec := httptest.NewRecorder()
+	hubWrapped.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE by display name expected 200, got %d (%s)", delRec.Code, delRec.Body.String())
+	}
+	if h.tunnels.IsConnected("retry-node") {
+		t.Fatalf("expected tunnel disconnected when node deleted by display name")
+	}
+}
+
+// TestAuditR3_StreamTerminalOutputStreamsImmediatelyAndVoiceWSBlockedReadOnly verifies P2-2 and P2-4.
+func TestAuditR3_StreamTerminalOutputStreamsImmediatelyAndVoiceWSBlockedReadOnly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	releaseStream := make(chan struct{})
+
+	roNode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/exa.language_server_pb.LanguageServerService/StreamTerminalOutput":
+			w.Header().Set("Content-Type", "application/connect+json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("chunk-1\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-releaseStream:
+			case <-r.Context().Done():
+			}
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer roNode.Close()
+	defer close(releaseStream)
+
+	h, err := NewHub(Options{
+		HubID:            "hub-r3-stream",
+		HubName:          "HubR3Stream",
+		Headless:         true,
+		DataDir:          t.TempDir(),
+		Secret:           "sec-r3-stream",
+		DisableDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+
+	_, _ = h.store.UpsertNode(NodeConfig{
+		ID:       "ro-stream-node",
+		Name:     "ROStream",
+		BaseURL:  roNode.URL,
+		Token:    MintRandomNodeToken(),
+		ReadOnly: true,
+		Enabled:  true,
+	})
+	h.indexCascade("cid-ro-stream", "ro-stream-node")
+
+	hubSrv := httptest.NewServer(h.WrapHandler(http.NewServeMux()))
+	defer hubSrv.Close()
+
+	// 1. P2-2: HTTP POST StreamTerminalOutput on read_only node MUST succeed (200) and deliver chunk-1 BEFORE stream closes!
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		hubSrv.URL+"/api/exa.language_server_pb.LanguageServerService/StreamTerminalOutput",
+		strings.NewReader(`{"cascadeId":"cid-ro-stream"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("StreamTerminalOutput request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on read_only StreamTerminalOutput, got %d", resp.StatusCode)
+	}
+	buf := make([]byte, 32)
+	n, rErr := resp.Body.Read(buf)
+	if rErr != nil || !strings.Contains(string(buf[:n]), "chunk-1") {
+		t.Fatalf("expected immediate first chunk before EOF, got n=%d data=%q err=%v", n, string(buf[:n]), rErr)
+	}
+
+	// 2. P2-4: GET /voice/ws upgrade targeting a read_only node MUST be rejected with 403 Forbidden.
+	voiceReq := httptest.NewRequest(http.MethodGet, "/voice/ws?cascadeId=cid-ro-stream", nil)
+	voiceReq.Header.Set("Connection", "Upgrade")
+	voiceReq.Header.Set("Upgrade", "websocket")
+	voiceRec := httptest.NewRecorder()
+	h.WrapHandler(http.NewServeMux()).ServeHTTP(voiceRec, voiceReq)
+	if voiceRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for /voice/ws on read_only node, got %d (%s)", voiceRec.Code, voiceRec.Body.String())
+	}
+}
+
+// TestAuditR3_AggregatedProjectsFilterDenyPathsOnlineAndOffline verifies P1-7 Hub project list filtering.
+func TestAuditR3_AggregatedProjectsFilterDenyPathsOnlineAndOffline(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	onlineNode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gateway/projects":
+			writeJSON(w, http.StatusOK, []proxy.ProjectItem{
+				{ID: "p-ok", Name: "AllowedApp", Path: "/work/allowed", URI: "file:///work/allowed"},
+				{ID: "p-sec", Name: "SecretApp", Path: "/work/secrets/vault", URI: "file:///work/secrets/vault"},
+			})
+		case "/api/exa.language_server_pb.LanguageServerService/ReadProjects":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"projects": []map[string]any{
+					{"projectId": "p-ok", "name": "AllowedApp", "workspaceUris": []string{"file:///work/allowed"}},
+					{"projectId": "p-sec", "name": "SecretApp", "workspaceUris": []string{"file:///work/secrets/vault"}},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer onlineNode.Close()
+
+	h, err := NewHub(Options{
+		HubID:            "hub-r3-proj",
+		HubName:          "HubR3Proj",
+		Headless:         true,
+		DataDir:          t.TempDir(),
+		Secret:           "sec-r3-proj",
+		DisableDiscovery: true,
+		ListTimeout:      400 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+
+	_, _ = h.store.UpsertNode(NodeConfig{
+		ID:        "n-online",
+		Name:      "OnlineBox",
+		BaseURL:   onlineNode.URL,
+		Token:     MintRandomNodeToken(),
+		DenyPaths: []string{"/work/secrets"},
+		Enabled:   true,
+	})
+	_, _ = h.store.UpsertNode(NodeConfig{
+		ID:        "n-offline",
+		Name:      "OfflineBox",
+		BaseURL:   "http://127.0.0.1:1",
+		Token:     MintRandomNodeToken(),
+		DenyPaths: []string{"/private/keys"},
+		Enabled:   true,
+	})
+	h.ext.recordProjects("n-offline", "OfflineBox", []proxy.ProjectItem{
+		{ID: "off-ok", Name: "OffAllowed", Path: "/public/repo", URI: "file:///public/repo"},
+		{ID: "off-sec", Name: "OffSecret", Path: "/private/keys/prod", URI: "file:///private/keys/prod"},
+	})
+
+	wrapped := h.WrapHandler(http.NewServeMux())
+
+	// 1. GET /gateway/projects filters both online and offline denied projects.
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/gateway/projects", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /gateway/projects got %d", rec.Code)
+	}
+	bodyStr := rec.Body.String()
+	if !strings.Contains(bodyStr, "AllowedApp") || !strings.Contains(bodyStr, "OffAllowed") {
+		t.Fatalf("expected allowed online & offline projects present, got %s", bodyStr)
+	}
+	if strings.Contains(bodyStr, "SecretApp") || strings.Contains(bodyStr, "OffSecret") {
+		t.Fatalf("denied projects leaked in /gateway/projects: %s", bodyStr)
+	}
+
+	// 2. POST ReadProjects also filters denied projects.
+	rpRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rpRec, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/ReadProjects", strings.NewReader(`{}`)))
+	if rpRec.Code != http.StatusOK {
+		t.Fatalf("ReadProjects got %d", rpRec.Code)
+	}
+	if !strings.Contains(rpRec.Body.String(), "AllowedApp") || strings.Contains(rpRec.Body.String(), "SecretApp") {
+		t.Fatalf("denied project leaked in ReadProjects: %s", rpRec.Body.String())
+	}
+}

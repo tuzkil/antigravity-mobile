@@ -87,8 +87,17 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 	enrollTok := strings.TrimSpace(opts.EnrollToken)
 	pinnedHub := ""
 	if !opts.PassiveStandalone {
+		prevHubURL := NormalizeHubHTTPURL(creds.HubURL)
 		if hubURL := NormalizeHubHTTPURL(opts.HubURL); hubURL != "" {
 			pinnedHub = hubURL
+			if prevHubURL != "" && prevHubURL != hubURL {
+				// Switching to a different Hub must never carry over credentials bound to the previous Hub.
+				slog.Info("[HubNode] Target Hub URL changed; clearing previous Hub credentials for re-enrollment",
+					"prev_hub", prevHubURL, "new_hub", hubURL)
+				creds.NodeToken = ""
+				creds.HubSecret = ""
+				changed = true
+			}
 			if creds.HubURL != hubURL {
 				creds.HubURL = hubURL
 				changed = true
@@ -126,7 +135,7 @@ func NewNodeAgent(opts NodeAgentOptions) (*NodeAgent, error) {
 		linkMap[lk.HubID] = lk
 	}
 
-	client := &http.Client{Transport: newNodeTransport(), Timeout: 4 * time.Second}
+	client := &http.Client{Transport: newNodeTransport(), Timeout: 4 * time.Second, CheckRedirect: strictNoCrossOriginRedirect}
 	if !opts.PassiveStandalone {
 		client = newNodeAgentHTTPClient(opts.InsecureSkipVerify)
 	}
@@ -351,8 +360,9 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 
 	a.mu.RLock()
 	creds := a.creds
+	hubMatchesCreds := creds.HubURL != "" && NormalizeHubHTTPURL(creds.HubURL) == hubURL
 	secret := strings.TrimSpace(a.opts.HubSecret)
-	if secret == "" {
+	if secret == "" && hubMatchesCreds {
 		secret = creds.HubSecret
 	}
 	enroll := strings.TrimSpace(a.enrollToken)
@@ -362,7 +372,7 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 	}
 	code := strings.TrimSpace(a.opts.JoinCode)
 	curToken := ""
-	if creds.HubURL == "" || NormalizeHubHTTPURL(creds.HubURL) == hubURL {
+	if hubMatchesCreds {
 		curToken = a.nodeToken
 	}
 	a.mu.RUnlock()
@@ -425,6 +435,21 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 		return err
 	}
 
+	a.mu.RLock()
+	nextCreds := a.creds
+	if parsed.NodeToken != "" {
+		nextCreds.NodeToken = parsed.NodeToken
+	}
+	if parsed.NodeID != "" {
+		nextCreds.NodeID = parsed.NodeID
+	}
+	nextCreds.HubURL = hubURL
+	a.mu.RUnlock()
+
+	if err := SaveNodeCredentials(a.opts.DataDir, nextCreds); err != nil {
+		return fmt.Errorf("persist node credentials after registration: %w", err)
+	}
+
 	a.mu.Lock()
 	a.hubURL = hubURL
 	a.hubName = parsed.HubName
@@ -447,7 +472,6 @@ func (a *NodeAgent) RegisterWithHub(ctx context.Context, hubURL string) error {
 	credsCopy := a.creds
 	a.mu.Unlock()
 
-	_ = SaveNodeCredentials(a.opts.DataDir, credsCopy)
 	slog.Info("[HubNode] Connected to Multigravity Hub", "hub", hubURL, "hub_name", parsed.HubName, "node_id", credsCopy.NodeID)
 	return nil
 }

@@ -95,7 +95,8 @@ func TestStoreAndDiscoveryPacket(t *testing.T) {
 		t.Fatalf("unexpected parsed node: %+v", nc)
 	}
 
-	// Verify discovery packet handling: matching cluster hash auto-joins, non-matching stays in discovered.
+	// Verify discovery packet handling: unauthenticated UDP broadcasts NEVER auto-join
+	// (even if ClusterHash matches); all UDP announcers stay pending in Discovered with RequiresPairCode=true.
 	h, err := NewHub(Options{
 		HubID:            "hub-1",
 		HubName:          "HubMac",
@@ -123,15 +124,11 @@ func TestStoreAndDiscoveryPacket(t *testing.T) {
 	}
 	h.handleDiscoveryPacket(pktGood, &net.UDPAddr{IP: net.IPv4(192, 168, 50, 12), Port: 58901})
 
-	joined, ok := h.Store().GetNode("mac-m1")
-	if !ok || joined.BaseURL != "http://192.168.50.12:58900" {
-		t.Fatalf("expected auto-joined node mac-m1, got ok=%v node=%+v", ok, joined)
-	}
-	if joined.Token != DeriveNodeToken("top-secret-cluster", "mac-m1") {
-		t.Fatalf("expected derived node token, got %q", joined.Token)
+	if _, exists := h.Store().GetNode("mac-m1"); exists {
+		t.Fatalf("UDP discovery packet must NOT auto-join even with matching ClusterHash")
 	}
 
-	// Non-matching cluster hash should stay pending in Discovered, NOT auto-joined.
+	// Non-matching cluster hash also stays pending in Discovered.
 	h.handleDiscoveryPacket(DiscoveryPacket{
 		Type:        pktTypeNodeAnnounce,
 		NodeID:      "stranger-box",
@@ -144,8 +141,13 @@ func TestStoreAndDiscoveryPacket(t *testing.T) {
 		t.Fatalf("stranger node must NOT auto-join without matching secret")
 	}
 	status := h.BuildStatusResponse(false)
-	if len(status.Discovered) != 1 || status.Discovered[0].NodeID != "stranger-box" {
-		t.Fatalf("expected stranger-box in discovered list, got %+v", status.Discovered)
+	if len(status.Discovered) != 2 {
+		t.Fatalf("expected 2 pending discovered candidates, got %+v", status.Discovered)
+	}
+	for _, d := range status.Discovered {
+		if d.HasSecretMatch || !d.RequiresPairCode {
+			t.Fatalf("expected HasSecretMatch=false and RequiresPairCode=true for UDP candidate %+v", d)
+		}
 	}
 }
 

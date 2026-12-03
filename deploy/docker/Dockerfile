@@ -8,7 +8,8 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY web ./web
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/mgy ./cmd/gateway
+ARG VERSION=1.3.0-hub.5
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X 'main.Version=${VERSION}'" -o /out/mgy ./cmd/gateway
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && \

@@ -26,13 +26,13 @@
 #### 🍎 macOS / 🐧 Linux / 🪟 Windows (Git Bash)
 ```bash
 # GitHub 公式ソース（固定リリースタグ・SHA-256 検証付き）
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
 ```
 
 #### 🪟 Windows (PowerShell / Windows Terminal)
 ```powershell
 # GitHub 公式ソース（固定リリースタグ・SHA-256 検証付き）
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.ps1 | iex
 ```
 
 #### 🔄 既存環境のワンコマンド自己更新
@@ -121,7 +121,7 @@ flowchart TD
 ### シナリオ 1：オンラインインストール＆バージョン確認
 ```bash
 rm -f ~/.local/bin/mgy
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
 which mgy
 mgy version   # 1.3.0（または最新安定版）が表示されること
 ```
@@ -164,11 +164,11 @@ mgy service uninstall      # 自動起動サービスの停止＆解除
 ### 方法 A：ワンライン完全アンインストール（推奨）
 ```bash
 # macOS / Linux / Git Bash（固定リリースタグ）
-curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.sh | bash
 ```
 ```powershell
 # Windows PowerShell（固定リリースタグ）
-irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.4/scripts/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.ps1 | iex
 ```
 
 ### 方法 B：ローカルスクリプト＆オプション指定

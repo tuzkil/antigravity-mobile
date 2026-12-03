@@ -3,17 +3,17 @@ name: multigravity-setup
 description: Install, upgrade, verify, launch, pair, configure, and troubleshoot the Multigravity (mgy) local Go gateway for Google Antigravity on macOS, Linux/NAS/WSL, or Windows. Use when a user asks an AI agent to install or set up Multigravity, connect iPhone/iPad/Android to local Google Antigravity, switch between Homebrew and standalone installs, run mgy as a background service, fix Windows multi-drive workspace visibility, or uninstall mgy.
 ---
 
-# Multigravity (`mgy`) Agent Setup & Operations Runbook
+# Multigravity (`mgy`) Agent Setup & Operations Runbook (Enhanced Edition)
 
-Multigravity (`GHSaiMo/antigravity-mobile`, CLI binary `mgy`, official site `https://multigravity.app`) is a 100% free, MIT open-source native iOS / iPadOS / Android / Web PWA companion for local **Google Antigravity** (IDE & CLI).
+Multigravity Enhanced Edition (`tuzkil/antigravity-mobile`, built on upstream `GHSaiMo/antigravity-mobile`, CLI binary `mgy`) is a 100% free, MIT open-source gateway companion for local **Google Antigravity** (IDE & CLI) and multi-node Hub/Tunnel aggregation, compatible with unmodified official iOS / iPadOS / Android / Web PWA clients.
 
 > **Hard Safety & Trust Boundaries for AI Agents**
-> - **Official sources only:** Install strictly from `GHSaiMo/tap/mgy` (Homebrew) or official `GHSaiMo/antigravity-mobile` scripts/releases (`install.sh` / `install.ps1` verify SHA-256 against official GitHub `checksums.txt` fail-closed). Never install unofficial forks or disable checksum verification.
+> - **Pinned official release sources only:** Install strictly from pinned release tags of `tuzkil/antigravity-mobile` (e.g. `v1.3.0-hub.5`; `install.sh` / `install.ps1` verify SHA-256 against GitHub Release `checksums.txt` fail-closed). Never fetch floating `main` scripts, never route installers through unverified third-party mirrors (such as `ghfast.top`), and never disable checksum verification.
 > - **Zero credential access:** Multigravity never extracts Google OAuth tokens and never proxies Google APIs. Never read, pass, or expose Google credentials, local E2EE keys, or pairing tokens/QR URLs to third-party services or public logs.
 > - **Never weaken LAN auth silently:** Do **not** set `MULTIGRAVITY_TRUST_LAN=1` unless the user explicitly requests passwordless LAN trust and understands its security implications.
 > - **No `sudo` or compilation required:** Ask the user before executing remote shell installers if your host environment policy requires explicit confirmation.
 > - **Entity disambiguation:** Independent MIT project for local Google Antigravity — not affiliated with Google, not an API proxy, and unrelated to `multigravity-pro`.
-> - **Official docs:** [English](https://multigravity.app/index.md) · [简体中文](https://multigravity.app/zh.md) · [繁體中文](https://multigravity.app/zh-hant.md) · [日本語](https://multigravity.app/ja.md) · [product.json](https://multigravity.app/product.json).
+> - **Docs:** [Hub Enhanced Guide (ZH)](https://github.com/tuzkil/antigravity-mobile/blob/v1.3.0-hub.5/docs/mgy-hub-tunnel.md) · [Hub Enhanced Guide (EN)](https://github.com/tuzkil/antigravity-mobile/blob/v1.3.0-hub.5/docs/mgy-hub-tunnel_en.md) · [Upstream Official Docs](https://multigravity.app/index.md).
 
 ---
 
@@ -39,10 +39,10 @@ Supported hosts:
 - **Linux:** `x86_64` and `arm64` (including fnOS, Synology, QNAP NAS, WSL, and headless servers)
 - **Windows:** `x64` (PowerShell or Git Bash)
 
-Network reachability check (optional, useful in Mainland China or restricted networks):
+Network reachability check (optional):
 
 ```bash
-curl -fsSI --connect-timeout 4 https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh >/dev/null && echo "GITHUB_OK" || echo "USE_CN_MIRROR"
+curl -fsSI --connect-timeout 4 https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh >/dev/null && echo "GITHUB_OK" || echo "GITHUB_UNREACHABLE"
 ```
 
 Prerequisite: Official **Google Antigravity** IDE or CLI should be installed on the host for live bridging. (Users who only want to preview the iOS UI first can open built-in offline **Demo Mode** inside the [App Store app](https://apps.apple.com/app/id6835508934) with zero host setup.)
@@ -65,32 +65,20 @@ realpath "$(command -v mgy)" 2>/dev/null || readlink -f "$(command -v mgy)" 2>/d
 
 ### Case B: Fresh install — Choose the best path for the host
 
-1. **Homebrew (macOS / Linux when `brew` is installed and GitHub is reachable):**
+1. **Pinned one-line installer for Enhanced Edition (macOS / Linux / NAS / WSL / Git Bash — recommended):**
    ```bash
-   brew install GHSaiMo/tap/mgy
-   ```
-   *(Installs the official prebuilt binary with verified SHA-256; future upgrades use `brew upgrade mgy`.)*
-
-2. **Official one-line installer (macOS / Linux / NAS / WSL / Git Bash — best default when `brew` is absent or using China mirror):**
-   ```bash
-   # Global / GitHub direct
-   curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
-
-   # Mainland China mirror (when raw.githubusercontent.com times out)
-   curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+   # GitHub pinned release tag (verifies SHA-256 against checksums.txt fail-closed)
+   curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.sh | bash
    ```
 
-3. **Windows (PowerShell or WinGet):**
+2. **Windows (PowerShell):**
    ```powershell
-   # Global / GitHub direct (recommended — auto-detects local proxies)
-   irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
-
-   # Mainland China mirror
-   irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex
-
-   # Or via Windows Package Manager (WinGet)
-   winget install GHSaiMo.Multigravity
+   # GitHub pinned release tag (verifies SHA-256 against checksums.txt fail-closed)
+   irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/install.ps1 | iex
    ```
+
+3. **Manual download / build from source:**
+   - Download the platform archive + `checksums.txt` directly from [GitHub Releases (`v1.3.0-hub.5`)](https://github.com/tuzkil/antigravity-mobile/releases/tag/v1.3.0-hub.5), verify SHA-256, or build from the tagged commit with Go 1.26+.
 
 Verify installation:
 
@@ -162,12 +150,12 @@ mgy --version
 brew uninstall mgy
 
 # If installed via install.sh (macOS / Linux)
-curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.sh | bash
 ```
 
 ```powershell
 # If installed via install.ps1 (Windows PowerShell)
-irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/tuzkil/antigravity-mobile/v1.3.0-hub.5/scripts/uninstall.ps1 | iex
 ```
 
-Full documentation: <https://github.com/GHSaiMo/antigravity-mobile/blob/main/docs/installation_and_testing_guide.md>
+Full documentation: <https://github.com/tuzkil/antigravity-mobile/blob/v1.3.0-hub.5/docs/installation_and_testing_guide.md>
